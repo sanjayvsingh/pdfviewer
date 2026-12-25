@@ -94,6 +94,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
+| `app/icons/` | App icon: `icon.svg` is the original, the PNGs are made from it |
 | `app/update.*` | The install and update page |
 | `app/vendor/pdfium/` | PDFium and its licenses |
 

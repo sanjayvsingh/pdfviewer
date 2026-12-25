@@ -27,6 +27,11 @@ try {
     if (Date.now() > deadline) throw new Error('the new version did not finish copying');
     await new Promise((r) => setTimeout(r, 100));
   }
+  // Added only now, so Chrome reads the new name and icons, not the previous version's.
+  const manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.href = '/manifest.webmanifest';
+  document.head.append(manifest);
   done = true;
   $('status').textContent = `Version ${wanted} is ready.`;
   show();
