@@ -1,0 +1,410 @@
+const $ = (id) => document.getElementById(id);
+const view = $('view');
+const GAP = 12;
+const PX_PER_PT = 96 / 72;
+const MIN_ZOOM = 0.1, MAX_ZOOM = 6;
+const MAX_PIXELS = 32e6; // per page image; beyond this it is stretched slightly
+
+// ---------- engine ----------
+const worker = new Worker('/engine.js', { type: 'module' });
+const calls = new Map();
+let nextCall = 1;
+worker.onmessage = ({ data: { call, result, error } }) => {
+  const c = calls.get(call);
+  calls.delete(call);
+  error ? c.reject(new Error(error)) : c.resolve(result);
+};
+worker.onerror = (e) => notice(`The PDF engine stopped: ${e.message || 'unknown error'}. Close and reopen PDF View.`);
+function engine(type, args, transfer = []) {
+  return new Promise((resolve, reject) => {
+    const call = nextCall++;
+    calls.set(call, { resolve, reject });
+    worker.postMessage({ call, type, args }, transfer);
+  });
+}
+
+// ---------- notices ----------
+function notice(text, action) {
+  $('notice-text').textContent = text;
+  $('notice-action').hidden = !action;
+  if (action) { $('notice-action').textContent = action.label; $('notice-action').onclick = action.run; }
+  $('notice').hidden = false;
+}
+$('notice-close').onclick = () => { $('notice').hidden = true; };
+
+// ---------- opening files ----------
+const docs = [];
+let active = null;
+let nextDoc = 1;
+let opening = Promise.resolve();
+
+// Items are { file } or { handle }. Files open one after another so tabs keep their order.
+function openItems(items, startedAt = performance.now()) {
+  opening = opening.then(async () => {
+    if ($('notice-action').hidden) $('notice').hidden = true; // clear old errors, keep the update notice
+    const failed = [];
+    for (const item of items) {
+      try { await openOne(item, startedAt); }
+      catch (e) { failed.push(`${item.handle?.name ?? item.file?.name}: ${e.message}`); }
+    }
+    if (failed.length) notice(failed.join('  '));
+  });
+  return opening;
+}
+
+async function openOne({ file, handle }, startedAt) {
+  if (handle) {
+    for (const d of docs) {
+      if (d.handle && await d.handle.isSameEntry(handle)) { activate(d); return; }
+    }
+    file = await handle.getFile();
+  }
+  const buffer = await file.arrayBuffer();
+  const id = nextDoc++;
+  const { count, sizes } = await engine('open', { id, buffer }, [buffer]);
+
+  const scroller = document.createElement('div');
+  scroller.className = 'scroller';
+  scroller.tabIndex = 0;
+  const sheet = document.createElement('div');
+  sheet.className = 'sheet';
+  scroller.append(sheet);
+  const doc = {
+    id, name: file.name, file, handle, count, sizes, scroller, sheet,
+    fit: 'auto', zoom: 1, tops: new Float64Array(count), mounted: new Map(),
+    scrollTop: 0, scrollLeft: 0, startedAt, timing: '',
+  };
+  scroller.addEventListener('scroll', () => { if (doc === active) refresh(); }, { passive: true });
+  docs.push(doc);
+  addTab(doc);
+  view.append(scroller);
+  activate(doc);
+}
+
+async function pickFiles() {
+  try {
+    const handles = await showOpenFilePicker({
+      id: 'pdfs', multiple: true,
+      types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
+    });
+    openItems(handles.map((handle) => ({ handle })));
+  } catch (e) {
+    if (e.name !== 'AbortError') notice(e.message);
+  }
+}
+
+// Files double-clicked in Explorer arrive here.
+let firstLaunch = true;
+window.launchQueue?.setConsumer((params) => {
+  const startedAt = firstLaunch ? 0 : performance.now();
+  firstLaunch = false;
+  if (params.files?.length) openItems(params.files.map((handle) => ({ handle })), startedAt);
+});
+
+addEventListener('dragover', (e) => { e.preventDefault(); view.classList.add('drop'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) view.classList.remove('drop'); });
+addEventListener('drop', async (e) => {
+  e.preventDefault();
+  view.classList.remove('drop');
+  const startedAt = performance.now();
+  // Both must be requested before the first await, or the browser clears them.
+  const items = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
+    .map((i) => ({ file: i.getAsFile(), handle: i.getAsFileSystemHandle() }));
+  const resolved = await Promise.all(items.map(async ({ file, handle }) => {
+    const h = await handle.catch(() => null);
+    return h?.kind === 'file' ? { file, handle: h } : { file };
+  }));
+  openItems(resolved, startedAt);
+});
+
+// ---------- tabs ----------
+function addTab(doc) {
+  const tab = document.createElement('div');
+  tab.className = 'tab';
+  const name = document.createElement('button');
+  name.className = 'name';
+  name.role = 'tab';
+  name.textContent = doc.name;
+  name.title = doc.name;
+  name.onclick = () => activate(doc);
+  const close = document.createElement('button');
+  close.className = 'close';
+  close.textContent = '✕';
+  close.title = 'Close (Ctrl+W)';
+  close.ariaLabel = `Close ${doc.name}`;
+  close.onclick = () => closeDoc(doc);
+  tab.onauxclick = (e) => { if (e.button === 1) closeDoc(doc); };
+  tab.append(name, close);
+  doc.tab = tab;
+  $('tabs').append(tab);
+}
+
+function activate(doc) {
+  if (active && active !== doc) {
+    active.scrollTop = active.scroller.scrollTop;
+    active.scrollLeft = active.scroller.scrollLeft;
+    for (const i of [...active.mounted.keys()]) unmount(active, i);
+  }
+  active = doc;
+  for (const d of docs) {
+    d.scroller.hidden = d !== doc;
+    d.tab.classList.toggle('active', d === doc);
+    d.tab.firstChild.ariaSelected = String(d === doc);
+  }
+  $('tabs').hidden = !docs.length;
+  $('empty').hidden = !!docs.length;
+  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'page']) $(id).disabled = !doc;
+  document.title = doc ? doc.name : 'PDF View';
+  $('page-count').textContent = doc ? `of ${doc.count}` : '';
+  $('timing').textContent = doc?.timing ?? '';
+  if (!doc) { $('page').value = ''; return; }
+  layout(doc);
+  doc.scroller.scrollTop = doc.scrollTop;
+  doc.scroller.scrollLeft = doc.scrollLeft;
+  doc.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  doc.scroller.focus({ preventScroll: true });
+  refresh();
+}
+
+function closeDoc(doc) {
+  const i = docs.indexOf(doc);
+  if (i < 0) return;
+  for (const p of [...doc.mounted.keys()]) unmount(doc, p);
+  docs.splice(i, 1);
+  doc.tab.remove();
+  doc.scroller.remove();
+  engine('close', { id: doc.id }).catch(() => {});
+  if (doc === active) { active = null; activate(docs[i] ?? docs[i - 1] ?? null); }
+}
+
+// ---------- layout: only pages near the visible area exist in the window ----------
+const pageW = (d, i) => d.sizes[i * 2] * PX_PER_PT * d.zoom;
+const pageH = (d, i) => d.sizes[i * 2 + 1] * PX_PER_PT * d.zoom;
+const snap = (v) => Math.round(v * devicePixelRatio) / devicePixelRatio;
+
+function pageAt(d, y) {
+  let lo = 0, hi = d.count - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (d.tops[mid] <= y) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
+function layout(d) {
+  if (!d.count) return;
+  const boxW = d.scroller.clientWidth - GAP * 2, boxH = d.scroller.clientHeight - GAP * 2;
+  if (d.fit) {
+    let widest = 0;
+    for (let i = 0; i < d.count; i++) widest = Math.max(widest, d.sizes[i * 2]);
+    const cur = pageAt(d, d.scroller.scrollTop + GAP + 1);
+    let zoom = boxW / (widest * PX_PER_PT);
+    if (d.fit === 'auto') zoom = Math.min(zoom, 1.25);
+    if (d.fit === 'page') zoom = Math.min(boxW / (d.sizes[cur * 2] * PX_PER_PT), boxH / (d.sizes[cur * 2 + 1] * PX_PER_PT));
+    d.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+  }
+  let y = GAP, widest = 0;
+  for (let i = 0; i < d.count; i++) {
+    d.tops[i] = y;
+    y += pageH(d, i) + GAP;
+    widest = Math.max(widest, pageW(d, i));
+  }
+  d.sheet.style.height = `${y}px`;
+  d.sheet.style.width = `${Math.max(boxW + GAP * 2, widest + GAP * 2)}px`;
+  d.sheetW = Math.max(boxW + GAP * 2, widest + GAP * 2);
+  for (const [i, p] of d.mounted) place(d, i, p);
+  $('zoom-label').textContent = `${Math.round(d.zoom * 100)}%`;
+}
+
+function place(d, i, p) {
+  p.div.style.left = `${snap((d.sheetW - pageW(d, i)) / 2)}px`;
+  p.div.style.top = `${snap(d.tops[i])}px`;
+  p.div.style.width = `${snap(pageW(d, i))}px`;
+  p.div.style.height = `${snap(pageH(d, i))}px`;
+}
+
+function unmount(d, i) {
+  const p = d.mounted.get(i);
+  p.div.remove();
+  if (p.canvas) p.canvas.width = p.canvas.height = 0; // release memory now
+  d.mounted.delete(i);
+}
+
+function refresh() {
+  const d = active;
+  if (!d?.count) return;
+  const top = d.scroller.scrollTop, h = d.scroller.clientHeight;
+  const from = pageAt(d, top - h), to = pageAt(d, top + h * 2);
+  for (const i of [...d.mounted.keys()]) if (i < from - 1 || i > to + 1) unmount(d, i);
+  for (let i = from; i <= to; i++) {
+    if (d.mounted.has(i)) continue;
+    const div = document.createElement('div');
+    div.className = 'page';
+    const p = { div, canvas: null, key: '' };
+    d.mounted.set(i, p);
+    place(d, i, p);
+    d.sheet.append(div);
+  }
+  if (document.activeElement !== $('page')) $('page').value = pageAt(d, top + h / 3) + 1;
+  pump();
+}
+
+// ---------- drawing: one page at a time, nearest to the middle of the window first ----------
+let drawing = false;
+let settleTimer = 0;
+
+function target(d, i) {
+  let w = Math.max(1, Math.round(snap(pageW(d, i)) * devicePixelRatio));
+  let h = Math.max(1, Math.round(snap(pageH(d, i)) * devicePixelRatio));
+  const over = Math.sqrt((w * h) / MAX_PIXELS);
+  if (over > 1) { w = Math.max(1, Math.floor(w / over)); h = Math.max(1, Math.floor(h / over)); }
+  return { w, h, key: `${w}x${h}` };
+}
+
+async function pump() {
+  if (drawing || settleTimer) return;
+  drawing = true;
+  try {
+    for (;;) {
+      const d = active;
+      if (!d || settleTimer) break;
+      const middle = d.scroller.scrollTop + d.scroller.clientHeight / 2;
+      let best = -1, bestDist = Infinity;
+      for (const [i, p] of d.mounted) {
+        if (p.key === target(d, i).key || p.failed) continue;
+        const dist = Math.max(d.tops[i] - middle, middle - d.tops[i] - pageH(d, i), 0);
+        if (dist < bestDist) { best = i; bestDist = dist; }
+      }
+      if (best < 0) break;
+      const p = d.mounted.get(best);
+      const t = target(d, best);
+      let bitmap;
+      try { bitmap = await engine('render', { id: d.id, index: best, width: t.w, height: t.h }); }
+      catch (e) { p.failed = true; if (docs.includes(d)) notice(`${d.name}: ${e.message}`); continue; }
+      if (!bitmap) continue;
+      if (d.mounted.get(best) !== p) { bitmap.close(); continue; }
+      if (!p.canvas) { p.canvas = document.createElement('canvas'); p.div.append(p.canvas); }
+      p.canvas.width = t.w;
+      p.canvas.height = t.h;
+      p.canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
+      p.key = t.key;
+      if (!d.timing) {
+        d.timing = `Opened in ${Math.round(performance.now() - d.startedAt)} ms`;
+        if (d === active) $('timing').textContent = d.timing;
+      }
+    }
+  } finally { drawing = false; }
+}
+
+// ---------- zoom ----------
+function setZoom(zoom, fit = null, anchorX, anchorY) {
+  const d = active;
+  if (!d?.count) return;
+  const s = d.scroller;
+  anchorX ??= s.clientWidth / 2;
+  anchorY ??= fit ? 0 : s.clientHeight / 2;
+  const y = s.scrollTop + anchorY;
+  const i = pageAt(d, y);
+  const fy = (y - d.tops[i]) / pageH(d, i);
+  const fx = (s.scrollLeft + anchorX - (d.sheetW - pageW(d, i)) / 2) / pageW(d, i);
+  d.fit = fit;
+  if (!fit) d.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+  // Hold redraws until zooming pauses; the current image is stretched meanwhile.
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => { settleTimer = 0; refresh(); }, 90);
+  layout(d);
+  s.scrollTop = d.tops[i] + fy * pageH(d, i) - anchorY;
+  s.scrollLeft = (d.sheetW - pageW(d, i)) / 2 + fx * pageW(d, i) - anchorX;
+  refresh();
+}
+const STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6];
+const zoomIn = () => active && setZoom(STEPS.find((z) => z > active.zoom + 0.005) ?? MAX_ZOOM);
+const zoomOut = () => active && setZoom(STEPS.findLast((z) => z < active.zoom - 0.005) ?? MIN_ZOOM);
+
+view.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  if (!active) return;
+  const box = active.scroller.getBoundingClientRect();
+  setZoom(active.zoom * Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.002), null, e.clientX - box.left, e.clientY - box.top);
+}, { passive: false });
+
+new ResizeObserver(() => {
+  const d = active;
+  if (!d?.count) return;
+  if (d.fit) setZoom(0, d.fit); else { layout(d); refresh(); }
+}).observe(view);
+
+function goToPage(n) {
+  if (!active?.count) return;
+  const i = Math.min(active.count, Math.max(1, n)) - 1;
+  active.scroller.scrollTop = active.tops[i] - GAP;
+  active.scroller.scrollLeft = active.scroller.scrollLeft;
+  refresh();
+}
+
+// ---------- printing: the browser's own PDF printing keeps text and lines sharp ----------
+let printFrame = null, printUrl = null;
+async function printDoc() {
+  if (!active) return;
+  if (!navigator.pdfViewerEnabled) {
+    notice('Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
+    return;
+  }
+  try {
+    const file = active.handle ? await active.handle.getFile() : active.file;
+    printFrame?.remove();
+    if (printUrl) URL.revokeObjectURL(printUrl);
+    printUrl = URL.createObjectURL(new Blob([file], { type: 'application/pdf' }));
+    printFrame = document.createElement('iframe');
+    printFrame.id = 'print-frame';
+    printFrame.onload = () => { printFrame.contentWindow.focus(); printFrame.contentWindow.print(); };
+    printFrame.src = printUrl;
+    document.body.append(printFrame);
+  } catch (e) {
+    notice(`Could not print: ${e.message}`);
+  }
+}
+
+// ---------- controls ----------
+$('open').onclick = $('open-empty').onclick = pickFiles;
+$('print').onclick = printDoc;
+$('zoom-in').onclick = zoomIn;
+$('zoom-out').onclick = zoomOut;
+$('fit-width').onclick = () => setZoom(0, 'width');
+$('fit-page').onclick = () => setZoom(0, 'page');
+$('page').onfocus = () => $('page').select();
+$('page').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  const n = parseInt($('page').value, 10);
+  active.scroller.focus({ preventScroll: true });
+  if (n) goToPage(n); else refresh();
+};
+
+addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.altKey) return;
+  const key = e.key.toLowerCase();
+  let run = null;
+  if (key === 'o') run = pickFiles;
+  else if (key === 'p') run = printDoc;
+  else if (key === '=' || key === '+') run = zoomIn;
+  else if (key === '-') run = zoomOut;
+  else if (key === '0') run = () => setZoom(0, 'width');
+  else if (key === 'w' && active) run = () => closeDoc(active);
+  else if (key === 'tab' && docs.length) {
+    run = () => activate(docs[(docs.indexOf(active) + (e.shiftKey ? docs.length - 1 : 1)) % docs.length]);
+  }
+  if (run) { e.preventDefault(); run(); }
+});
+
+// ---------- updates ----------
+if ('serviceWorker' in navigator) {
+  const hadApp = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadApp) notice('PDF View was updated.', { label: 'Restart now', run: () => location.reload() });
+  });
+  navigator.serviceWorker.addEventListener('message', ({ data }) => {
+    if (data.build) $('build').textContent = `Version ${data.build}`;
+  });
+  navigator.serviceWorker.controller?.postMessage('build');
+}

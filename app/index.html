@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#2a2b2e" media="(prefers-color-scheme: dark)">
+<title>PDF View</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/main.js"></script>
+</head>
+<body>
+<div id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-action" hidden></button> <button id="notice-close" aria-label="Dismiss">✕</button></div>
+<div id="tabs" role="tablist" aria-label="Open files" hidden></div>
+<div id="toolbar">
+  <button id="open" title="Open files (Ctrl+O)">Open</button>
+  <button id="print" title="Print (Ctrl+P)" disabled>Print</button>
+  <span class="gap"></span>
+  <button id="zoom-out" title="Zoom out (Ctrl+-)" aria-label="Zoom out" disabled>−</button>
+  <output id="zoom-label">100%</output>
+  <button id="zoom-in" title="Zoom in (Ctrl++)" aria-label="Zoom in" disabled>+</button>
+  <button id="fit-width" title="Fit width (Ctrl+0)" disabled>Fit width</button>
+  <button id="fit-page" title="Fit whole page" disabled>Fit page</button>
+  <span class="gap"></span>
+  <label>Page <input id="page" type="text" inputmode="numeric" size="4" disabled></label><span id="page-count"></span>
+  <span id="timing"></span>
+</div>
+<main id="view">
+  <div id="empty">
+    <p>Drop PDFs here, or <button id="open-empty">choose files</button></p>
+    <p id="build"></p>
+  </div>
+</main>
+</body>
+</html>

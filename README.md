@@ -1,0 +1,114 @@
+# PDF View
+
+A small, fast PDF viewer for Windows. It opens files in tabs, prints them, and stays out of the way.
+
+PDF View runs as an installed web app in Chrome. It has its own window, icon and Start menu entry, works without an internet connection, and never sends your files anywhere. There is no EXE to build or sign, so it also runs on PCs where Smart App Control blocks unsigned programs.
+
+![PDF View with several files open in tabs](docs/screenshot.png)
+
+## Status
+
+| Feature | Status |
+|---|---|
+| Open several files as tabs | Working |
+| Zoom, fit width, fit page, go to page | Working |
+| Print | Working |
+| Page thumbnails and text search | Planned |
+| Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
+| Merge several PDFs into one | Planned |
+| Remove page backgrounds for laser printing | Planned |
+| Password-protected files | Planned |
+
+Editing, annotations, form filling, signatures and OCR are deliberately left out.
+
+## Install
+
+You need Windows, [Google Chrome](https://www.google.com/chrome/), and [Node.js](https://nodejs.org/) 22 or later. Node is only used to install and update the app, not to run it.
+
+1. Download this repository, or clone it:
+   ```
+   git clone https://github.com/sanjayvsingh/pdfviewer.git
+   ```
+2. Double-click `update.cmd`. A page opens in Chrome.
+3. When the page says the version is ready, click **Install PDF View**.
+4. Close the page. The command window closes by itself a few seconds later.
+
+PDF View is now in the Start menu. Edge is built on the same engine and may work too, but it hasn't been tested.
+
+### Make it your default PDF app
+
+1. Right-click any PDF in File Explorer and choose **Open with > Choose another app**.
+2. Pick **PDF View** and click **Always**.
+3. The first time, Chrome may ask whether PDF View can open PDF files. Allow it.
+
+## Use
+
+Open files by double-clicking them in File Explorer, dropping them on the window, or clicking **Open**. A file you open while PDF View is running is added as a tab in the same window.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+O` | Open files |
+| `Ctrl+P` | Print |
+| `Ctrl+W`, or middle-click a tab | Close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
+| `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
+| `Ctrl+0` | Fit width |
+
+Printing uses Chrome's own print dialog, with page ranges, two-sided printing and scaling. Text and lines are sent to it as they are in the PDF, not as a picture of the page.
+
+## Update
+
+After changing the code, or pulling a newer version:
+
+1. Double-click `update.cmd`.
+2. Wait for the page to say the new version is ready, then close it.
+3. If PDF View is open, click **Restart now** in its yellow bar. Restarting closes your open tabs.
+
+You don't need to install it again. The version is shown in the PDF View window when no file is open. A change to the app's name, icon or file types may take longer to show up, because Chrome updates those separately; reinstalling applies them at once.
+
+## Uninstall
+
+Open PDF View, click the **⋮** menu in its title bar, and choose **Uninstall PDF View**. Then delete this folder.
+
+## Privacy
+
+- PDFs are read and drawn on your computer.
+- The app's content security policy blocks it from connecting to any other site.
+- There is no tracking, account or telemetry.
+- The update server only accepts connections from your own computer, and only runs while the update page is open.
+
+## How it works
+
+PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine Chrome itself uses, compiled to WebAssembly. The rest is plain HTML, CSS and JavaScript, with no framework and no build step.
+
+- **Offline:** `update.cmd` starts a small local server. A service worker copies the whole app into Chrome, and the server stops. From then on the app loads from that copy.
+- **Responsive:** PDFium runs in a background thread, so a slow page doesn't freeze the window.
+- **Light on memory:** only the pages near the visible area are drawn. The file itself is held in memory while its tab is open.
+
+| Path | Purpose |
+|---|---|
+| `update.cmd` | Installs or updates the app |
+| `server.mjs` | Local server used by `update.cmd` |
+| `app/index.html`, `app/style.css` | The window |
+| `app/main.js` | Tabs, scrolling, zoom, printing |
+| `app/engine.js` | Background thread that runs PDFium |
+| `app/sw.js` | Keeps the offline copy |
+| `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
+| `app/update.*` | The install and update page |
+| `app/vendor/pdfium/` | PDFium and its licenses |
+
+The app is tied to the address `localhost:47823`. Changing the port in `server.mjs` makes Chrome treat it as a different app, which has to be installed again.
+
+## Troubleshooting
+
+**The update page has no Install button.** PDF View is probably already installed in this Chrome profile. Check the Start menu, or open `chrome://apps`.
+
+**"An update page is already open."** Close the other update page, wait a few seconds, and run `update.cmd` again.
+
+**Printing says it needs the browser's PDF viewer.** Go to `chrome://settings/content/pdfDocuments` and choose **Open PDFs in Chrome**.
+
+**PDF View stopped working after clearing browsing data.** Clearing Chrome's site data removes the offline copy. Run `update.cmd` to restore it.
+
+## Third-party software
+
+PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
