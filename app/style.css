@@ -65,3 +65,4 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #about-dialog p { margin-top: 6px; }
 #about-build { color: var(--muted); font-size: 12px; }
 #about-dialog .actions { justify-content: center; }
+#about-dialog a { color: var(--accent); }
