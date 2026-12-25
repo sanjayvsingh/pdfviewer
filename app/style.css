@@ -6,7 +6,8 @@
   --text: light-dark(#202124, #e8e8ea);
   --muted: light-dark(#5f6368, #a3a6ab);
   --hover: light-dark(#e6e8eb, #3a3c40);
-  --accent: light-dark(#0b57b7, #8ab6f5);
+  --accent: light-dark(#2563eb, #60a5fa);
+  --on-accent: light-dark(#fff, #111214);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -29,6 +30,7 @@ button:disabled { opacity: .4; }
 .tab .close { padding: 2px 6px; margin-right: 4px; font-size: 11px; }
 
 #toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 8px; background: var(--bar); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
 #toolbar .gap { width: 14px; }
 #zoom-label { width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
 #page { width: 48px; text-align: right; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: light-dark(#fff, #1f2023); }
@@ -45,3 +47,21 @@ button:disabled { opacity: .4; }
 .page { position: absolute; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .3); }
 .page canvas { display: block; width: 100%; height: 100%; }
 #print-frame { position: fixed; right: 0; bottom: 0; width: 1px; height: 1px; border: 0; opacity: 0; }
+
+dialog { width: 360px; max-width: calc(100vw - 32px); padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--bar); color: var(--text); box-shadow: 0 8px 30px rgb(0 0 0 / .3); }
+dialog::backdrop { background: rgb(0 0 0 / .35); }
+dialog h1 { margin: 0 0 12px; font-size: 17px; font-weight: 600; }
+dialog p { margin: 12px 0 0; }
+dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.choice { display: flex; gap: 8px; padding: 6px 0; }
+.choice input { margin: 2px 0 0; flex: none; }
+#paper { font: inherit; margin-left: 6px; padding: 3px 4px; }
+#paper-warning { padding: 8px 10px; border-radius: 4px; background: light-dark(#fff3cd, #4b3f16); }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.actions button { border-color: var(--line); min-width: 80px; }
+.actions .primary, .actions .primary:hover:enabled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#about-dialog { width: 280px; text-align: center; }
+#about-dialog h1 { margin: 8px 0 0; }
+#about-dialog p { margin-top: 6px; }
+#about-build { color: var(--muted); font-size: 12px; }
+#about-dialog .actions { justify-content: center; }

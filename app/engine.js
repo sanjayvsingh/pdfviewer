@@ -2,6 +2,7 @@
 import { init } from './vendor/pdfium/index.browser.js';
 
 const FORMAT_BGRA = 4;
+const PRINTER_MARGIN = 12.25; // points (4.3 mm): most lasers can't print closer to the edge than this
 const RENDER_FLAGS = 0x01 | 0x10; // annotations | RGBA byte order
 const ERRORS = {
   2: 'This file could not be read.',
@@ -69,6 +70,69 @@ const handlers = {
     }
     const result = await createImageBitmap(image);
     return { result, transfer: [result] };
+  },
+
+  // Returns a copy whose pages are all the paper's size, with the original pages
+  // centred on them. Returns null if every page already fits exactly.
+  layout(m, { buffer, paper, mode }) {
+    const heap = m.pdfium.wasmExports;
+    const num = (ptr, i) => m.pdfium.getValue(ptr + i * 4, 'float');
+    const put = (ptr, values) => values.forEach((v, i) => m.pdfium.setValue(ptr + i * 4, v, 'float'));
+    const ptr = heap.malloc(buffer.byteLength) >>> 0;
+    if (!ptr) throw new Error('this file is too large to rearrange for printing.');
+    m.pdfium.HEAPU8.set(new Uint8Array(buffer), ptr);
+    const doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, null);
+    const matrix = heap.malloc(24), box = heap.malloc(16);
+    let writer = 0;
+    try {
+      if (!doc) throw new Error(ERRORS[m.FPDF_GetLastError()] ?? 'the file could not be read.');
+      let changed = false;
+      for (let i = 0, count = m.FPDF_GetPageCount(doc); i < count; i++) {
+        const page = m.FPDF_LoadPage(doc, i);
+        if (!page) continue;
+        // PDFium's rectangle order is left, top, right, bottom.
+        if (m.FPDF_GetPageBoundingBox(page, box)) {
+          const left = num(box, 0), bottom = num(box, 3);
+          const w = num(box, 2) - left, h = num(box, 1) - bottom;
+          const sideways = m.FPDFPage_GetRotation(page) % 2 === 1;
+          const [short, long] = [Math.min(...paper), Math.max(...paper)];
+          // Paper turns to match the page as seen; W and H are before the page's own rotation.
+          const landscape = sideways ? h > w : w > h;
+          const [W, H] = landscape !== sideways ? [long, short] : [short, long];
+          if (mode === 'fit' || Math.abs(W - w) > 1 || Math.abs(H - h) > 1) {
+            const scale = mode === 'fit' ? Math.min((W - 2 * PRINTER_MARGIN) / w, (H - 2 * PRINTER_MARGIN) / h) : 1;
+            const x = (W - w * scale) / 2, y = (H - h * scale) / 2;
+            const move = [scale, 0, 0, scale, x - left * scale, y - bottom * scale];
+            // Make form values and comments part of the page, so they move with it.
+            const flattened = m.FPDFPage_Flatten(page, 1);
+            put(matrix, move);
+            put(box, [x, y + h * scale, x + w * scale, y]);
+            m.FPDFPage_TransFormWithClip(page, matrix, box);
+            if (!flattened) m.FPDFPage_TransformAnnots(page, ...move);
+            m.FPDFPage_SetMediaBox(page, 0, 0, W, H);
+            m.FPDFPage_SetCropBox(page, 0, 0, W, H);
+            changed = true;
+          }
+        }
+        m.FPDF_ClosePage(page);
+      }
+      if (!changed) return { result: null };
+      writer = m.PDFiumExt_OpenFileWriter();
+      if (!m.PDFiumExt_SaveAsCopy(doc, writer)) throw new Error('the print copy could not be made.');
+      const size = m.PDFiumExt_GetFileWriterSize(writer);
+      const out = heap.malloc(size) >>> 0;
+      if (!out) throw new Error('not enough memory to make the print copy.');
+      m.PDFiumExt_GetFileWriterData(writer, out, size);
+      const bytes = m.pdfium.HEAPU8.slice(out, out + size);
+      heap.free(out);
+      return { result: bytes, transfer: [bytes.buffer] };
+    } finally {
+      if (writer) m.PDFiumExt_CloseFileWriter(writer);
+      if (doc) m.FPDF_CloseDocument(doc);
+      heap.free(matrix);
+      heap.free(box);
+      heap.free(ptr);
+    }
   },
 
   close(m, { id }) {

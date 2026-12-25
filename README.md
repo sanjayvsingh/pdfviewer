@@ -12,7 +12,7 @@ PDF View runs as an installed web app in Chrome. It has its own window, icon and
 |---|---|
 | Open several files as tabs | Working |
 | Zoom, fit width, fit page, go to page | Working |
-| Print | Working |
+| Print, at actual size or fitted to the page | Working |
 | Page thumbnails and text search | Planned |
 | Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
 | Merge several PDFs into one | Planned |
@@ -54,7 +54,12 @@ Open files by double-clicking them in File Explorer, dropping them on the window
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
 | `Ctrl+0` | Fit width |
 
-Printing uses Chrome's own print dialog, with page ranges, two-sided printing and scaling. Text and lines are sent to it as they are in the PDF, not as a picture of the page.
+**Print** first asks how to place pages on the paper:
+
+- **Centre on page** (the default) prints at actual size in the middle of the sheet. You get a warning if any page is larger than the paper and would be cut off.
+- **Fit to page** shrinks or enlarges each page to fill the sheet, inside the 4.3 mm edge that most laser printers can't reach.
+
+Chrome's own print dialog follows, with the printer, page ranges and two-sided printing. Pick the same paper size there, and leave its **Scale** setting on **Default**. Text and lines stay sharp, because pages are never turned into pictures.
 
 ## Update
 
@@ -113,3 +118,7 @@ The app is tied to the address `localhost:47823`. Changing the port in `server.m
 ## Third-party software
 
 PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
+
+The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`.
+
+© Sanjay Singh, 2026

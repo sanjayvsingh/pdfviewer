@@ -344,31 +344,81 @@ function goToPage(n) {
 }
 
 // ---------- printing: the browser's own PDF printing keeps text and lines sharp ----------
-let printFrame = null, printUrl = null;
-async function printDoc() {
+const PAPERS = { Letter: [612, 792], Legal: [612, 1008], Tabloid: [792, 1224], A4: [595.28, 841.89], A3: [841.89, 1190.55], A5: [419.53, 595.28] };
+let printFrame = null, printUrl = null, printing = null;
+
+for (const name of Object.keys(PAPERS)) $('paper').add(new Option(name));
+$('paper').value = localStorage.getItem('paper') ?? (/-(US|CA|MX)$/i.test(navigator.language) ? 'Letter' : 'A4');
+if (!$('paper').value) $('paper').value = 'Letter';
+
+function printDoc() {
   if (!active) return;
   if (!navigator.pdfViewerEnabled) {
     notice('Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
     return;
   }
-  try {
-    const file = active.handle ? await active.handle.getFile() : active.file;
-    printFrame?.remove();
-    if (printUrl) URL.revokeObjectURL(printUrl);
-    printUrl = URL.createObjectURL(new Blob([file], { type: 'application/pdf' }));
-    printFrame = document.createElement('iframe');
-    printFrame.id = 'print-frame';
-    printFrame.onload = () => { printFrame.contentWindow.focus(); printFrame.contentWindow.print(); };
-    printFrame.src = printUrl;
-    document.body.append(printFrame);
-  } catch (e) {
-    notice(`Could not print: ${e.message}`);
+  printing = active;
+  $('print-form').elements.placement.value = 'centre';
+  $('print-go').disabled = false;
+  $('print-go').textContent = 'Continue';
+  checkPaper();
+  $('print-dialog').showModal();
+  $('print-go').focus();
+}
+
+// Warn when actual-size pages would be cut off.
+function checkPaper() {
+  const [short, long] = PAPERS[$('paper').value];
+  let tooBig = 0;
+  if ($('print-form').elements.placement.value === 'centre') {
+    for (let i = 0; i < printing.count; i++) {
+      const w = printing.sizes[i * 2], h = printing.sizes[i * 2 + 1];
+      if (Math.min(w, h) > short + 1 || Math.max(w, h) > long + 1) tooBig++;
+    }
   }
+  $('paper-warning').hidden = !tooBig;
+  $('paper-warning').textContent = `${tooBig === 1 ? '1 page is' : `${tooBig} pages are`} larger than this paper and will be cut off. Fit to page avoids that.`;
+}
+$('print-form').onchange = checkPaper;
+$('print-cancel').onclick = () => $('print-dialog').close();
+
+$('print-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const doc = printing;
+  const mode = $('print-form').elements.placement.value;
+  const paper = $('paper').value;
+  localStorage.setItem('paper', paper);
+  $('print-go').disabled = true;
+  $('print-go').textContent = 'Preparing…';
+  try {
+    const file = doc.handle ? await doc.handle.getFile() : doc.file;
+    const buffer = await file.arrayBuffer();
+    const copy = await engine('layout', { buffer, paper: PAPERS[paper], mode }, [buffer]);
+    if (!$('print-dialog').open) return; // cancelled meanwhile
+    $('print-dialog').close();
+    sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));
+  } catch (err) {
+    $('print-dialog').close();
+    notice(`Could not print: ${err.message}`);
+  }
+};
+
+function sendToPrinter(blob) {
+  printFrame?.remove();
+  if (printUrl) URL.revokeObjectURL(printUrl);
+  printUrl = URL.createObjectURL(blob);
+  printFrame = document.createElement('iframe');
+  printFrame.id = 'print-frame';
+  printFrame.onload = () => { printFrame.contentWindow.focus(); printFrame.contentWindow.print(); };
+  printFrame.src = printUrl;
+  document.body.append(printFrame);
 }
 
 // ---------- controls ----------
 $('open').onclick = $('open-empty').onclick = pickFiles;
 $('print').onclick = printDoc;
+$('about').onclick = () => $('about-dialog').showModal();
+$('about-close').onclick = () => $('about-dialog').close();
 $('zoom-in').onclick = zoomIn;
 $('zoom-out').onclick = zoomOut;
 $('fit-width').onclick = () => setZoom(0, 'width');
@@ -383,6 +433,7 @@ $('page').onkeydown = (e) => {
 
 addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey) return;
+  if (document.querySelector('dialog[open]')) { if (/^[opw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase();
   let run = null;
   if (key === 'o') run = pickFiles;
@@ -404,7 +455,7 @@ if ('serviceWorker' in navigator) {
     if (hadApp) notice('PDF View was updated.', { label: 'Restart now', run: () => location.reload() });
   });
   navigator.serviceWorker.addEventListener('message', ({ data }) => {
-    if (data.build) $('build').textContent = `Version ${data.build}`;
+    if (data.build) $('build').textContent = $('about-build').textContent = `Version ${data.build}`;
   });
   navigator.serviceWorker.controller?.postMessage('build');
 }
