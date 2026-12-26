@@ -1,4 +1,5 @@
 import { writePdf } from './pdf-writer.js';
+import { arrange, hit, unitAt, highlight } from './select-text.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -73,10 +74,17 @@ async function openOne({ file, handle }, startedAt) {
   scroller.append(sheet);
   const doc = {
     id, name: file.name, file, handle, count, sizes, scroller, sheet,
-    fit: 'page', zoom: 1, clean: null, tops: new Float64Array(count), mounted: new Map(),
+    fit: 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     scrollTop: 0, scrollLeft: 0, startedAt, timing: '',
   };
-  scroller.addEventListener('scroll', () => { if (doc === active) refresh(); }, { passive: true });
+  scroller.addEventListener('scroll', () => {
+    if (doc !== active) return;
+    refresh();
+    if (drag) dragSelection();
+  }, { passive: true });
+  scroller.addEventListener('mousedown', startSelection);
+  scroller.addEventListener('mousemove', showTextCursor);
+  scroller.addEventListener('contextmenu', openTextMenu);
   docs.push(doc);
   addTab(doc);
   view.append(scroller);
@@ -105,19 +113,29 @@ window.launchQueue?.setConsumer((params) => {
 
 addEventListener('dragover', (e) => { e.preventDefault(); view.classList.add('drop'); });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) view.classList.remove('drop'); });
-addEventListener('drop', async (e) => {
+addEventListener('drop', (e) => {
   e.preventDefault();
   view.classList.remove('drop');
+  takeFiles(e.dataTransfer);
+});
+// Files copied in Explorer can be pasted. Text goes to the box being typed in, as usual.
+addEventListener('paste', (e) => {
+  if (!e.clipboardData.files.length || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  takeFiles(e.clipboardData);
+});
+
+async function takeFiles(transfer) {
   const startedAt = performance.now();
   // Both must be requested before the first await, or the browser clears them.
-  const items = [...e.dataTransfer.items].filter((i) => i.kind === 'file')
+  const items = [...transfer.items].filter((i) => i.kind === 'file')
     .map((i) => ({ file: i.getAsFile(), handle: i.getAsFileSystemHandle() }));
   const resolved = await Promise.all(items.map(async ({ file, handle }) => {
     const h = await handle.catch(() => null);
     return h?.kind === 'file' ? { file, handle: h } : { file };
   }));
   openItems(resolved, startedAt);
-});
+}
 
 // ---------- tabs ----------
 function addTab(doc) {
@@ -142,6 +160,7 @@ function addTab(doc) {
 }
 
 function activate(doc) {
+  endDrag();
   if (active && active !== doc) {
     active.scrollTop = active.scroller.scrollTop;
     active.scrollLeft = active.scroller.scrollLeft;
@@ -248,6 +267,7 @@ function refresh() {
     place(d, i, p);
     d.sheet.append(div);
     drawMarks(i);
+    drawSelection(d, i);
   }
   if (document.activeElement !== $('page')) $('page').value = pageAt(d, top + h / 3) + 1;
   pump();
@@ -281,7 +301,10 @@ async function pump() {
         const dist = Math.max(d.tops[i] - middle, middle - d.tops[i] - pageH(d, i), 0);
         if (dist < bestDist) { best = i; bestDist = dist; }
       }
-      if (best < 0) break;
+      if (best < 0) {
+        for (const i of d.mounted.keys()) loadText(d, i); // for selecting, once the drawing is done
+        break;
+      }
       const p = d.mounted.get(best);
       const t = target(d, best);
       let bitmap;
@@ -510,6 +533,171 @@ $('find-text').onkeydown = (e) => {
   if (findTimer && !find) runFind(true); else stepFind(e.shiftKey ? -1 : 1);
 };
 
+// ---------- selecting and copying text ----------
+// doc.selection is { from, to }, two carets { page, i } in reading order. While the mouse
+// is down, drag holds the ends of what was first clicked, so that stays selected.
+let drag = null;
+const ALL = Number.MAX_SAFE_INTEGER;
+const before = (a, b) => a.page < b.page || (a.page === b.page && a.i < b.i);
+
+function loadText(d, i) {
+  const p = d.mounted.get(i);
+  p.textJob ??= engine('characters', { id: d.id, index: i, width: d.sizes[i * 2], height: d.sizes[i * 2 + 1] }).then((r) => {
+    p.text = arrange(r ?? { codes: [], boxes: [], dirs: [] });
+    if (d.mounted.get(i) !== p) return;
+    drawSelection(d, i);
+    if (drag && d === active) dragSelection();
+  }).catch(() => {}); // a damaged page has already been reported
+  return p.textJob;
+}
+
+// The page under a point in the window, and the text nearest to it. Text is null until it is loaded.
+function textAt(clientX, clientY) {
+  const d = active, box = d.scroller.getBoundingClientRect();
+  const y = clientY - box.top + d.scroller.scrollTop, x = clientX - box.left + d.scroller.scrollLeft;
+  const page = pageAt(d, y), p = d.mounted.get(page), scale = PX_PER_PT * d.zoom;
+  if (!p?.text) { if (p) loadText(d, page); return { page, text: null }; }
+  return { page, text: p.text, at: hit(p.text, (x - (d.sheetW - pageW(d, page)) / 2) / scale, (y - d.tops[page]) / scale) };
+}
+
+function setSelection(d, from, to) {
+  d.selection = from && before(from, to) ? { from, to } : null;
+  for (const i of d.mounted.keys()) drawSelection(d, i);
+}
+
+function drawSelection(d, i) {
+  const p = d.mounted.get(i), s = d.selection;
+  const rects = s && p.text && i >= s.from.page && i <= s.to.page
+    ? highlight(p.text, i === s.from.page ? s.from.i : 0, i === s.to.page ? s.to.i : ALL) : [];
+  if (!rects.length) { p.selected?.remove(); p.selected = null; return; }
+  if (!p.selected) {
+    p.selected = document.createElement('div');
+    p.selected.className = 'selected';
+    p.div.append(p.selected);
+  }
+  const W = d.sizes[i * 2] / 100, H = d.sizes[i * 2 + 1] / 100;
+  p.selected.replaceChildren(...rects.map(([x, y, w, h]) => {
+    const part = document.createElement('div');
+    Object.assign(part.style, { left: `${x / W}%`, top: `${y / H}%`, width: `${w / W}%`, height: `${h / H}%` });
+    return part;
+  }));
+}
+
+function startSelection(e) {
+  const d = active, box = d.scroller.getBoundingClientRect();
+  if (e.button || e.clientX >= box.left + d.scroller.clientWidth || e.clientY >= box.top + d.scroller.clientHeight) return; // a scrollbar
+  e.preventDefault();
+  getSelection().removeAllRanges();
+  d.scroller.focus({ preventScroll: true });
+  const { page, text, at } = textAt(e.clientX, e.clientY);
+  if (e.shiftKey && d.anchor) {
+    drag = { ...d.anchor, doc: d, clicks: 1, x: e.clientX, y: e.clientY }; // extends the last selection
+  } else {
+    // Double and triple clicks only count on the text itself.
+    const clicks = at?.on ? Math.min(e.detail, 3) : 1;
+    drag = { doc: d, clicks, x: e.clientX, y: e.clientY, from: null, to: null };
+    setSelection(d, null);
+    if (text) anchorDrag(page, text, at);
+  }
+  dragSelection();
+  addEventListener('mousemove', moveDrag);
+  addEventListener('mouseup', endDrag);
+  addEventListener('blur', endDrag);
+}
+
+function anchorDrag(page, text, at) {
+  const [from, to] = at ? unitAt(text, at, drag.clicks) : [0, 0];
+  drag.from = { page, i: from };
+  drag.to = { page, i: to };
+  drag.doc.anchor = { from: drag.from, to: drag.to };
+}
+
+function moveDrag(e) {
+  if (!(e.buttons & 1)) { endDrag(); return; } // released outside the window
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  dragSelection();
+  if (!drag.timer) scrollDrag();
+}
+
+function dragSelection() {
+  const { page, text, at } = textAt(drag.x, drag.y);
+  if (!text) return; // runs again when the page's text arrives
+  if (!drag.from) anchorDrag(page, text, at);
+  const [start, end] = at ? unitAt(text, at, drag.clicks) : [0, 0];
+  const from = { page, i: start }, to = { page, i: end };
+  setSelection(drag.doc, before(from, drag.from) ? from : drag.from, before(drag.to, to) ? to : drag.to);
+}
+
+// Keeps scrolling while the mouse is held past the edge of the pages.
+function scrollDrag() {
+  const s = drag.doc.scroller, box = s.getBoundingClientRect();
+  const past = (v, lo, hi) => (v < lo ? v - lo : v > hi ? v - hi : 0);
+  const dx = past(drag.x, box.left, box.left + s.clientWidth), dy = past(drag.y, box.top, box.top + s.clientHeight);
+  drag.timer = dx || dy ? requestAnimationFrame(scrollDrag) : 0;
+  const speed = (v) => Math.sign(v) * Math.min(60, Math.ceil(Math.abs(v) / 4));
+  if (dx || dy) s.scrollBy(speed(dx), speed(dy));
+}
+
+function endDrag() {
+  if (!drag) return;
+  cancelAnimationFrame(drag.timer);
+  drag = null;
+  removeEventListener('mousemove', moveDrag);
+  removeEventListener('mouseup', endDrag);
+  removeEventListener('blur', endDrag);
+}
+
+function showTextCursor(e) {
+  if (active) active.scroller.style.cursor = drag || textAt(e.clientX, e.clientY).at?.on ? 'text' : '';
+}
+
+function selectAll() {
+  if (active?.count) setSelection(active, { page: 0, i: 0 }, { page: active.count - 1, i: ALL });
+}
+
+async function readSelection(d) {
+  const { from, to } = d.selection, texts = [];
+  for (let next = from.page; next <= to.page;) {
+    const r = await engine('copyText', { id: d.id, from, to, next });
+    if (!r) throw new Error('the file was closed.');
+    texts.push(...r.texts);
+    next = r.next;
+  }
+  const text = texts.filter((t) => t).join('\r\n');
+  if (!text) throw new Error("this file has no text. It's probably a scan.");
+  return text;
+}
+
+async function copySelection() {
+  if (!active?.selection) return;
+  try {
+    // The clipboard has to be claimed right away; the text may take a moment for a long file.
+    const text = readSelection(active);
+    const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+    blob.catch(() => {});
+    await Promise.all([text, navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])]);
+  } catch (e) { notice(`Nothing was copied: ${e.message}`); }
+}
+
+function openTextMenu(e) {
+  e.preventDefault();
+  $('menu-copy').disabled = !active.selection;
+  const menu = $('text-menu');
+  menu.showPopover();
+  menu.style.left = `${Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`;
+  menu.querySelector('button:enabled').focus();
+}
+$('text-menu').onkeydown = (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  [...$('text-menu').querySelectorAll('button:enabled')].find((b) => b !== document.activeElement)?.focus();
+};
+$('text-menu').oncontextmenu = (e) => e.preventDefault();
+$('menu-copy').onclick = () => { $('text-menu').hidePopover(); copySelection(); };
+$('menu-all').onclick = () => { $('text-menu').hidePopover(); selectAll(); };
+
 // ---------- removing backgrounds: the preview is the page itself, redrawn clean ----------
 let exporting = null;
 
@@ -697,19 +885,24 @@ $('page').onkeydown = (e) => {
 };
 
 addEventListener('keydown', (e) => {
+  if (document.querySelector(':popover-open')) return;
   if (!document.querySelector('dialog[open]') && !e.ctrlKey && !e.altKey) {
     if (e.key === 'F3') {
       e.preventDefault();
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape' && !$('find-bar').hidden) closeFind();
+    } else if (e.key === 'Escape') {
+      if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
+    }
   }
   if (!e.ctrlKey || e.altKey) return;
   if (document.querySelector('dialog[open]')) { if (/^[fopw]$/i.test(e.key)) e.preventDefault(); return; }
-  const key = e.key.toLowerCase();
+  const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"]');
   let run = null;
   if (key === 'o') run = pickFiles;
   else if (key === 'f') run = openFind;
   else if (key === 'p') run = printDoc;
+  else if (key === 'a' && active && !typing) run = selectAll;
+  else if ((key === 'c' || key === 'insert') && active?.selection && !typing && getSelection().isCollapsed) run = copySelection;
   else if (key === '=' || key === '+') run = zoomIn;
   else if (key === '-') run = zoomOut;
   else if (key === '0') run = () => setZoom(0, 'width');

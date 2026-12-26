@@ -2,6 +2,7 @@
 import { init } from './vendor/pdfium/index.browser.js';
 import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
+import { toText } from './select-text.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
@@ -30,6 +31,12 @@ function withText(m, d, index, use) {
     if (text) m.FPDFText_ClosePage(text);
     m.FPDF_ClosePage(page);
   }
+}
+
+function readCodes(m, text) {
+  const codes = new Uint32Array(Math.max(0, m.FPDFText_CountChars(text)));
+  for (let i = 0; i < codes.length; i++) codes[i] = m.FPDFText_GetUnicode(text, i);
+  return codes;
 }
 
 function drawGray(m, d, page, W, H) {
@@ -234,11 +241,7 @@ const handlers = {
     let chars = 0, next = from;
     if (!d || !pattern) return { result: { found, chars, next: to } };
     for (const stop = performance.now() + 30; next < to && performance.now() < stop; next++) {
-      d.text[next] ??= withText(m, d, next, (page, text) => {
-        const codes = new Array(Math.max(0, m.FPDFText_CountChars(text)));
-        for (let i = 0; i < codes.length; i++) codes[i] = m.FPDFText_GetUnicode(text, i);
-        return indexText(codes);
-      }) ?? indexText([]);
+      d.text[next] ??= withText(m, d, next, (page, text) => indexText(readCodes(m, text))) ?? indexText([]);
       chars += d.text[next].from.length;
       const spans = findSpans(d.text[next], pattern);
       if (spans.length) found.push([next, spans]);
@@ -272,6 +275,63 @@ const handlers = {
     });
     heap.free(mem);
     return { result };
+  },
+
+  // Every character on a page and where it is, in the form select-text.js uses.
+  characters(m, { id, index, width, height }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const heap = m.pdfium.wasmExports, mem = heap.malloc(32);
+    const f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+    const result = withText(m, d, index, (page, text) => {
+      // Page units to points as seen, worked out from three corners.
+      const corner = (x, y) => {
+        m.FPDF_PageToDevice(page, 0, 0, Math.round(width * 100), Math.round(height * 100), 0, x, y, mem, mem + 4);
+        return [m.pdfium.getValue(mem, 'i32') / 100, m.pdfium.getValue(mem + 4, 'i32') / 100];
+      };
+      const [ox, oy] = corner(0, 0), [ax, ay] = corner(1000, 0), [bx, by] = corner(0, 1000);
+      const [A, B, C, D] = [(ax - ox) / 1000, (ay - oy) / 1000, (bx - ox) / 1000, (by - oy) / 1000];
+      const codes = readCodes(m, text), boxes = new Float32Array(codes.length * 4), dirs = new Uint8Array(codes.length);
+      for (let i = 0; i < codes.length; i++) {
+        const o = i * 4;
+        const [a, b] = m.FPDFText_GetMatrix(text, i, mem) ? [f(0), f(1)] : [1, 0];
+        const dx = A * a + C * b, dy = B * a + D * b;
+        dirs[i] = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 2 : 0) : (dy < 0 ? 3 : 1);
+        if (Math.min(Math.abs(dx), Math.abs(dy)) > 0.05 * Math.max(Math.abs(dx), Math.abs(dy))) dirs[i] += 4; // over 3 degrees
+        // The loose box is as tall as the font, but only right for text that isn't turned.
+        // Rectangle order is left, top, right, bottom.
+        let box = null;
+        if (a > 0 && Math.abs(b) < a * 0.01 && m.FPDFText_GetLooseCharBox(text, i, mem)) box = [f(0), f(1), f(2), f(3)];
+        if (!(box && box[2] > box[0] && box[1] > box[3])) {
+          m.FPDFText_GetCharBox(text, i, mem, mem + 8, mem + 16, mem + 24);
+          const [left, right, bottom, top] = [0, 8, 16, 24].map((at) => m.pdfium.getValue(mem + at, 'double'));
+          box = right > left && top > bottom ? [left, top, right, bottom] : null;
+        }
+        if (!box) { boxes[o + 2] = -1; continue; }
+        const x0 = ox + A * box[0] + C * box[1], y0 = oy + B * box[0] + D * box[1];
+        const x1 = ox + A * box[2] + C * box[3], y1 = oy + B * box[2] + D * box[3];
+        boxes[o] = Math.min(x0, x1); boxes[o + 1] = Math.min(y0, y1);
+        boxes[o + 2] = Math.max(x0, x1); boxes[o + 3] = Math.max(y0, y1);
+      }
+      return { codes, boxes, dirs };
+    });
+    heap.free(mem);
+    return { result, transfer: result ? [result.codes.buffer, result.boxes.buffer, result.dirs.buffer] : [] };
+  },
+
+  // Text from one caret to another, as { page, i }. Stops after a moment, like search;
+  // the caller continues at `next`. Returns null if the file was closed.
+  copyText(m, { id, from, to, next }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const texts = [];
+    for (const stop = performance.now() + 30; next <= to.page && performance.now() < stop; next++) {
+      texts.push(withText(m, d, next, (page, text) => {
+        const codes = readCodes(m, text);
+        return toText(codes, next === from.page ? from.i : 0, next === to.page ? Math.min(to.i, codes.length) : codes.length);
+      }) ?? '');
+    }
+    return { result: { texts, next } };
   },
 
   // The cleaned page as it will look, for the screen. dpi is the screen image's resolution.

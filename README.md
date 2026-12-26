@@ -14,6 +14,7 @@ PDF View runs as an installed web app in Chrome. It has its own window, icon and
 | Zoom, fit width, fit page, go to page | Working |
 | Remove page backgrounds for laser printing | Working |
 | Text search | Working |
+| Select and copy text | Working |
 | Print, at actual size or fitted to the page | Working |
 | Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
 | Merge several PDFs into one | Planned |
@@ -45,7 +46,7 @@ PDF View is now in the Start menu. Edge is built on the same engine and may work
 
 ## Use
 
-Files open with the whole page fitted to the window. Open them by double-clicking them in File Explorer, dropping them on the window, or clicking **Open**. A file you open while PDF View is running is added as a tab in the same window.
+Files open with the whole page fitted to the window. Open them by double-clicking them in File Explorer, dropping them on the window, clicking **Open**, or copying them in File Explorer and pasting them into PDF View. A file you open while PDF View is running is added as a tab in the same window.
 
 | Shortcut | Action |
 |---|---|
@@ -53,7 +54,10 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 | `Ctrl+P` | Print |
 | `Ctrl+F` | Find text |
 | `Enter` / `Shift+Enter`, or `F3` / `Shift+F3` | Next / previous match |
-| `Esc` | Close search |
+| `Ctrl+C` | Copy the selected text |
+| `Ctrl+A` | Select all the text in the file |
+| `Ctrl+V` | Open PDF files copied in File Explorer |
+| `Esc` | Close search, or clear the selection |
 | `Ctrl+W`, or middle-click a tab | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
@@ -64,6 +68,12 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 Press `Ctrl+F` and type. Every match is highlighted, and the current one is orange. Search ignores case and accents, and finds words and phrases that run over a line break.
 
 Scanned pages can only be searched if the scanner or another program added a text layer to them.
+
+### Select and copy text
+
+Drag over text to select it, then press `Ctrl+C` or right-click and choose **Copy**. Double-click selects a word, triple-click a line, and `Shift`+click extends the selection. A selection can run over several pages: keep dragging past the edge of the window to scroll.
+
+Text is copied without its fonts and colors, and with a line break wherever the page has one. As with search, a scan needs a text layer.
 
 ### Print
 
@@ -124,10 +134,11 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `update.cmd` | Installs or updates the app |
 | `server.mjs` | Local server used by `update.cmd` |
 | `app/index.html`, `app/style.css` | The window |
-| `app/main.js` | Tabs, scrolling, zoom, printing |
+| `app/main.js` | Tabs, scrolling, zoom, selecting, printing |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
 | `app/find-text.js` | Text matching for search |
+| `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
