@@ -10,27 +10,33 @@ const MIN_ZOOM = 0.1, MAX_ZOOM = 6;
 const MAX_PIXELS = 32e6; // per page image; beyond this it is stretched slightly
 
 // ---------- engine ----------
-const worker = new Worker('/engine.js', { type: 'module' });
-const calls = new Map();
-let nextCall = 1;
-worker.onmessage = ({ data: { call, result, error } }) => {
-  const c = calls.get(call);
-  calls.delete(call);
-  error ? c.reject(new Error(error)) : c.resolve(result);
-};
-worker.onerror = (e) => notice(`The PDF engine stopped: ${e.message || 'unknown error'}. Close and reopen PDF View.`);
-function engine(type, args, transfer = []) {
-  return new Promise((resolve, reject) => {
-    const call = nextCall++;
-    calls.set(call, { resolve, reject });
-    worker.postMessage({ call, type, args }, transfer);
-  });
+// Runs engine.js in a background thread. `call` asks it for something; `stop` ends it.
+function startEngine(onCrash) {
+  const worker = new Worker('/engine.js', { type: 'module' });
+  const calls = new Map();
+  let nextCall = 1;
+  worker.onmessage = ({ data: { call, result, error } }) => {
+    const c = calls.get(call);
+    calls.delete(call);
+    error ? c.reject(new Error(error)) : c.resolve(result);
+  };
+  worker.onerror = (e) => onCrash(new Error(e.message || 'unknown error'), calls);
+  return {
+    call: (type, args, transfer = []) => new Promise((resolve, reject) => {
+      const call = nextCall++;
+      calls.set(call, { resolve, reject });
+      worker.postMessage({ call, type, args }, transfer);
+    }),
+    stop: () => worker.terminate(),
+  };
 }
+const { call: engine } = startEngine((e) => notice(`The PDF engine stopped: ${e.message}. Close and reopen PDF View.`));
 
 // ---------- notices ----------
 function notice(text, action) {
   $('notice-text').textContent = text;
   $('notice-action').hidden = !action;
+  $('notice-action').textContent = '';
   if (action) { $('notice-action').textContent = action.label; $('notice-action').onclick = action.run; }
   $('notice').hidden = false;
 }
@@ -76,7 +82,7 @@ async function openOne({ file, handle }, startedAt) {
   const doc = {
     id, name: file.name, file, handle, count, sizes, scroller, sheet,
     fit: 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
-    scrollTop: 0, scrollLeft: 0, startedAt, timing: '',
+    place: null, startedAt, timing: '',
   };
   scroller.addEventListener('scroll', () => {
     if (doc !== active) return;
@@ -142,6 +148,21 @@ async function takeFiles(transfer) {
 // ---------- saving new files ----------
 const baseName = (name) => name.replace(/\.pdf$/i, '');
 
+// Chrome empties a file that already exists as soon as it is chosen in the save window. If
+// that is an open file, its tab has what to put back, unless it changed on the disk since.
+// So newer versions are read first, and kept as d.newer until they aren't needed.
+async function keepNewer(inUse) {
+  await Promise.all(inUse.map(async (d) => {
+    const now = await d.handle?.getFile().catch(() => null);
+    if (!now?.size) return; // gone, or emptied earlier: anything kept is still needed
+    const is = (f) => f && f.lastModified === now.lastModified && f.size === now.size;
+    if (is(d.file)) d.newer = null;
+    else if (!is(d.newer) || !d.newer.bytes) {
+      d.newer = { lastModified: now.lastModified, size: now.size, bytes: await now.arrayBuffer().catch(() => null) };
+    }
+  }));
+}
+
 // Asks where to save. Returns null if cancelled. Files in `inUse` can't be replaced.
 async function chooseSave(suggestedName, inUse) {
   let target;
@@ -154,32 +175,139 @@ async function chooseSave(suggestedName, inUse) {
     throw e;
   }
   for (const d of inUse) {
-    if (d.handle && await d.handle.isSameEntry(target)) throw new Error(`${target.name} is in use here. Save under a different name.`);
+    if (!d.handle || !await d.handle.isSameEntry(target)) continue;
+    let older = false;
+    if (!(await target.getFile()).size) {
+      try {
+        older = !!d.newer && !d.newer.bytes;
+        await write(target, new Blob([d.newer?.bytes ?? await engine('bytes', { id: d.id })]));
+      } catch (e) {
+        throw new Error(`${target.name} is open here, and Chrome emptied it when you chose it. Putting it back failed (${e.message}). Don't close anything: choose the same file again to retry.`);
+      }
+    }
+    d.newer = null;
+    throw new Error(older
+      ? `${target.name} is open here, and Chrome emptied it when you chose it. It had changed since you opened it, and only the version you opened could be put back.`
+      : `${target.name} is open here, so it was left as it was. Choose a different name.`);
   }
   return target;
 }
 
-// Writes the contents once they are ready. Nothing is written if they come to null.
-async function save(target, contents) {
-  let saved = false;
+async function write(target, blob) {
+  const out = await target.createWritable();
   try {
-    const blob = await contents;
-    if (blob) {
-      const out = await target.createWritable();
-      await out.write(blob);
-      await out.close();
-      saved = true;
-      notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
-    }
+    await out.write(blob);
+    await out.close();
   } catch (e) {
-    notice(`Could not save ${target.name}: ${e.message}`);
-  } finally {
-    // Choosing a new name creates an empty file; don't leave it behind.
-    if (!saved && (await target.getFile().catch(() => null))?.size === 0) await target.remove?.().catch(() => {});
+    await out.abort().catch(() => {});
+    throw e;
   }
 }
 
-const assemble = (parts) => engine('assemble', { parts }).then((bytes) => new Blob([bytes], { type: 'application/pdf' }));
+// Makes a new file, then asks where to put it, in that order: until it is ready, nothing
+// on the disk is touched, so cancelling or failing is harmless. A job is something that can
+// be cancelled until the place is chosen. Returns whether the file was saved.
+async function saveNew({ name, inUse, job, button, make }) {
+  const label = button.textContent;
+  button.disabled = true;
+  try {
+    const blob = await make();
+    if (!blob || job.cancelled) return false;
+    await keepNewer(inUse);
+    if (job.cancelled) return false;
+    while (!navigator.userActivation.isActive) {
+      // Chrome only opens the save window shortly after a click, so ask for another.
+      button.textContent = 'Choose where to save…';
+      button.disabled = false;
+      button.focus();
+      const click = new Promise((resolve) => { job.proceed = resolve; });
+      job.waiting?.();
+      await click;
+      button.disabled = true;
+      if (!job.cancelled) await keepNewer(inUse); // quick, unless something changed again
+      if (job.cancelled) return false;
+    }
+    const target = await chooseSave(name, inUse);
+    if (!target) return false;
+    job.writing();
+    try { await write(target, blob); } catch (e) {
+      // Don't leave an empty file behind.
+      if (!(await target.getFile().catch(() => null))?.size) await target.remove?.().catch(() => {});
+      throw e;
+    }
+    notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
+    return true;
+  } finally {
+    button.textContent = label;
+    button.disabled = false;
+  }
+}
+
+function cancelJob(job) {
+  if (!job) return;
+  job.cancelled = true;
+  job.stop?.();
+  job.proceed?.();
+}
+
+// Makes a new PDF from open files: parts are { id, name, pages }. This happens in a
+// second engine with its own memory, so running out of it can't harm the open files.
+// Returns null if the job is cancelled.
+let updated = false;
+async function build(parts, job) {
+  // An update replaces the app's files, and a new engine may not suit this older window.
+  if (updated) offerRestart(); // it may have been dismissed
+  if (updated) throw new Error('PDF View was updated. Close this and click Restart now first.');
+  const { call, stop } = startEngine((e, calls) => { for (const c of calls.values()) c.reject(e); });
+  const cancelled = new Promise((resolve) => { job.stop = () => resolve(null); });
+  const work = async () => {
+    for (const { id, name, pages } of parts) {
+      const buffer = await engine('bytes', { id });
+      if (!buffer) throw new Error(`${name} was closed.`);
+      await call('append', { buffer, name, pages }, [buffer]);
+    }
+    return call('finish');
+  };
+  try { return await Promise.race([work(), cancelled]); } catch (e) {
+    if (/abort|memory|allocation|too large/i.test(e.message)) throw new Error('there is not enough memory for a file this large. Try fewer pages or files at a time.');
+    throw e;
+  } finally { stop(); }
+}
+
+// Saves from the Extract or Merge window, which stays open until the file is written.
+let building = null;
+let made = null; // the last file made, kept while the window is open in case the save window was cancelled
+async function saveFrom(kind, name, inUse, parts) {
+  if (building) { building.proceed?.(); return; }
+  const dialog = $(`${kind}-dialog`), status = $(`${kind}-status`), button = $(`${kind}-go`);
+  const controls = $(`${kind}-controls`), cancel = $(`${kind}-cancel`);
+  const job = building = { cancelled: false, writing: () => { button.textContent = 'Saving…'; cancel.disabled = true; } };
+  dialog.oncancel = (e) => { if (building && cancel.disabled) e.preventDefault(); }; // Esc, while writing
+  const before = status.textContent, focused = document.activeElement;
+  controls.disabled = controls.inert = true;
+  status.textContent = '';
+  const make = async () => {
+    const key = JSON.stringify(parts);
+    if (made?.key !== key) {
+      button.textContent = 'Preparing…';
+      made = null;
+      const blob = await build(parts, job);
+      if (!blob || job.cancelled) return null;
+      made = { key, blob };
+    }
+    return made.blob;
+  };
+  try {
+    if (await saveNew({ name, inUse, job, button, make })) { building = null; dialog.close(); } else status.textContent = before;
+  } catch (e) {
+    status.textContent = `Could not save: ${e.message}`;
+    if (!dialog.open) notice(status.textContent);
+  } finally {
+    building = null;
+    controls.disabled = controls.inert = cancel.disabled = false;
+    if (dialog.open) focused.focus(); // turning the controls off took it away
+  }
+}
 
 // ---------- tabs ----------
 function addTab(doc) {
@@ -206,8 +334,7 @@ function addTab(doc) {
 function activate(doc) {
   endDrag();
   if (active && active !== doc) {
-    active.scrollTop = active.scroller.scrollTop;
-    active.scrollLeft = active.scroller.scrollLeft;
+    active.place = placeOf(active);
     for (const i of [...active.mounted.keys()]) unmount(active, i);
   }
   active = doc;
@@ -224,13 +351,23 @@ function activate(doc) {
   $('timing').textContent = doc?.timing ?? '';
   showCleanBar();
   if (!doc) { $('page').value = ''; closeFind(); return; }
-  layout(doc);
-  doc.scroller.scrollTop = doc.scrollTop;
-  doc.scroller.scrollLeft = doc.scrollLeft;
+  layout(doc, doc.place?.shown);
+  if (doc.place) {
+    const { page, down, left } = doc.place;
+    doc.scroller.scrollTop = doc.tops[page] + down * pageH(doc, page);
+    doc.scroller.scrollLeft = left * doc.sheetW;
+  }
   doc.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   doc.scroller.focus({ preventScroll: true });
   refresh();
   if (!$('find-bar').hidden) runFind(false);
+}
+
+// Where a tab is scrolled to, in terms that hold when its zoom changes.
+function placeOf(d) {
+  if (!d.count) return null;
+  const top = d.scroller.scrollTop, page = pageAt(d, top);
+  return { page, down: (top - d.tops[page]) / pageH(d, page), left: d.scroller.scrollLeft / d.sheetW, shown: pageAt(d, top + GAP + 1) };
 }
 
 function closeDoc(doc) {
@@ -258,13 +395,14 @@ function pageAt(d, y) {
   return lo;
 }
 
-function layout(d) {
+// For fitting a whole page, `shown` is the page to fit, if it isn't the one in view.
+function layout(d, shown) {
   if (!d.count) return;
   const boxW = d.scroller.clientWidth - GAP * 2, boxH = d.scroller.clientHeight - GAP * 2;
   if (d.fit) {
     let widest = 0;
     for (let i = 0; i < d.count; i++) widest = Math.max(widest, d.sizes[i * 2]);
-    const cur = pageAt(d, d.scroller.scrollTop + GAP + 1);
+    const cur = shown ?? pageAt(d, d.scroller.scrollTop + GAP + 1);
     let zoom = boxW / (widest * PX_PER_PT);
     if (d.fit === 'page') zoom = Math.min(boxW / (d.sizes[cur * 2] * PX_PER_PT), boxH / (d.sizes[cur * 2 + 1] * PX_PER_PT));
     d.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
@@ -437,6 +575,7 @@ function openFind() {
 
 function closeFind() {
   clearTimeout(findTimer);
+  findTimer = 0;
   find = null;
   $('find-bar').hidden = true;
   $('find').ariaPressed = 'false';
@@ -450,6 +589,7 @@ function visiblePage() {
 
 async function runFind(jump) {
   clearTimeout(findTimer);
+  findTimer = 0; // set only while a search is about to start
   const doc = active, query = $('find-text').value;
   const start = find?.doc === doc && find.at ? find.at.page : doc?.count ? visiblePage() : 0;
   find = null;
@@ -574,7 +714,7 @@ $('find-text').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout
 $('find-text').onkeydown = (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
-  if (findTimer && !find) runFind(true); else stepFind(e.shiftKey ? -1 : 1);
+  if (findTimer) runFind(true); else stepFind(e.shiftKey ? -1 : 1);
 };
 
 // ---------- selecting and copying text ----------
@@ -785,31 +925,50 @@ async function makeCleanCopy(doc, job, onProgress) {
 }
 
 async function saveCleanCopy() {
+  if (exporting) { exporting.proceed?.(); return; }
   const doc = active;
-  if (!doc?.clean || exporting) return;
-  let target;
-  try { target = await chooseSave(`${baseName(doc.name)} (clean).pdf`, docs); } catch (e) { notice(e.message); }
-  if (!target) return;
-  const job = exporting = { cancelled: false };
-  $('clean-save').disabled = true;
+  if (!doc?.clean) return;
+  const progress = (text) => { $('clean-progress').textContent = text; };
+  const name = `${baseName(doc.name)} (clean).pdf`, key = `${doc.clean.mode} ${doc.clean.strength}`;
+  const job = exporting = {
+    cancelled: false,
+    // The button is out of sight when another tab is showing, so ask in the notice bar too.
+    waiting: () => {
+      progress(`${doc.name} is ready.`);
+      notice(`${name} is ready to save.`, { label: 'Choose where to save…', run: () => { $('notice').hidden = true; job.proceed(); } });
+    },
+    writing: () => { $('clean-cancel').hidden = true; progress('Saving…'); },
+  };
   $('clean-cancel').hidden = false;
-  await save(target, makeCleanCopy(doc, job, (n, of) => { $('clean-progress').textContent = `Cleaning page ${n} of ${of}`; }));
+  try {
+    await saveNew({
+      name, inUse: docs, job, button: $('clean-save'),
+      make: async () => {
+        // Kept with the tab, so cancelling the save window doesn't mean cleaning it all again.
+        if (doc.cleaned?.key !== key) {
+          const blob = await makeCleanCopy(doc, job, (n, of) => progress(`Cleaning page ${n} of ${of}`));
+          doc.cleaned = blob && { key, blob };
+        }
+        return doc.cleaned?.blob;
+      },
+    });
+  } catch (e) { notice(`Could not save the clean copy: ${e.message}`); }
   exporting = null;
-  $('clean-save').disabled = false;
+  if ($('notice-action').textContent === 'Choose where to save…') $('notice').hidden = true;
   $('clean-cancel').hidden = true;
-  $('clean-progress').textContent = '';
+  progress('');
 }
 
 $('clean').onclick = toggleClean;
 $('clean-mode').onchange = $('clean-strength').onchange = $('clean-original').onchange = changeClean;
 $('clean-save').onclick = saveCleanCopy;
-$('clean-cancel').onclick = () => { if (exporting) exporting.cancelled = true; };
+$('clean-cancel').onclick = () => cancelJob(exporting);
 
 // ---------- extracting pages ----------
 let extracting = null;
 
 function openExtract() {
-  if (!active?.count) return;
+  if (!active?.count || building) return;
   extracting = active;
   $('extract-name').textContent = `From ${extracting.name}, ${extracting.count === 1 ? '1 page' : `${extracting.count.toLocaleString()} pages`}`;
   $('extract-pages').value = visiblePage() + 1;
@@ -829,25 +988,25 @@ function checkExtract() {
 $('extract').onclick = openExtract;
 $('extract-pages').oninput = checkExtract;
 $('extract-cancel').onclick = () => $('extract-dialog').close();
-$('extract-form').onsubmit = async (e) => {
+$('extract-dialog').onclose = () => { cancelJob(building); made = null; };
+$('extract-form').onsubmit = (e) => {
   e.preventDefault();
-  const doc = extracting, { pages, list } = checkExtract();
-  if (!pages) return;
-  let target;
-  try { target = await chooseSave(`${baseName(doc.name)} (${pages.length === 1 ? 'page' : 'pages'} ${list.slice(0, 40)}).pdf`, docs); }
-  catch (err) { $('extract-status').textContent = err.message; }
-  if (!target) return;
-  $('extract-dialog').close();
-  notice(`Saving ${target.name}…`);
-  await save(target, assemble([{ id: doc.id, name: doc.name, pages }]));
+  const { id, name } = extracting, { pages, list } = checkExtract();
+  if (pages) saveFrom('extract', `${baseName(name)} (${pages.length === 1 ? 'page' : 'pages'} ${list.slice(0, 40)}).pdf`, docs, [{ id, name, pages }]);
 };
 
 // ---------- merging files ----------
-// Entries are { id, name, count, handle, own }. The engine holds `own` files only for this window.
-let merging = [], dragged = null;
+// files are { id, name, count, file, handle, own }. The engine holds `own` files only for
+// this window. loading counts files that are still being added.
+let merging = { files: [], loading: 0 }, dragged = null;
+// PDFium has 2 GB to work in. Measured: past this many bytes, counting the largest file
+// three times over, a merge always runs out. Just below it one still can, and says so.
+const MAX_MERGE = 2.15e9;
 
 function openMerge() {
-  merging = docs.filter((d) => d.count).map(({ id, name, count, handle }) => ({ id, name, count, handle, own: false }));
+  if (building) return;
+  const files = docs.filter((d) => d.count).map(({ id, name, count, file, handle }) => ({ id, name, count, file, handle, own: false }));
+  merging = { files, loading: 0 };
   $('merge-status').textContent = '';
   showMerge();
   $('merge-dialog').showModal();
@@ -855,37 +1014,51 @@ function openMerge() {
 }
 
 async function addToMerge(items) {
-  const failed = [], list = merging;
-  $('merge-status').textContent = '';
+  if (building) return;
+  const list = merging, failed = [];
+  if (!list.loading) $('merge-status').textContent = '';
+  list.loading += items.length;
+  showMerge();
   for (const { file: given, handle } of items) {
     const name = handle?.name ?? given.name;
     try {
       const file = handle ? await handle.getFile() : given;
       const buffer = await file.arrayBuffer(), id = nextDoc++;
+      if (merging !== list) return; // the window was closed
       const { count } = await engine('open', { id, buffer }, [buffer]);
-      if (merging !== list || !$('merge-dialog').open) { engine('close', { id }); return; }
-      merging.push({ id, name, count, handle, own: true });
-      showMerge();
+      if (merging !== list) { engine('close', { id }); return; }
+      list.files.push({ id, name, count, file, handle, own: true });
     } catch (e) { failed.push(`${name}: ${e.message}`); }
+    if (merging !== list) return;
+    list.loading--;
+    showMerge();
   }
-  if (failed.length) $('merge-status').textContent = failed.join('  ');
+  if (failed.length) $('merge-status').textContent = [$('merge-status').textContent, ...failed].join('  ').trim();
 }
 
 function showMerge() {
-  $('merge-list').replaceChildren(...merging.map((entry, i) => {
+  const { files, loading } = merging, pages = files.reduce((sum, f) => sum + f.count, 0);
+  const sizes = files.map((f) => f.file.size), tooBig = sizes.reduce((sum, n) => sum + n, 3 * Math.max(0, ...sizes)) > MAX_MERGE;
+  $('merge-total').textContent = loading ? `Loading ${loading === 1 ? '1 file' : `${loading} files`}…`
+    : !files.length ? 'Add the files you want to put together.'
+      : `${files.length === 1 ? '1 file' : `${files.length} files`}, ${pages === 1 ? '1 page' : `${pages.toLocaleString()} pages`}`;
+  $('merge-size').hidden = !tooBig;
+  $('merge-go').disabled = files.length < 2 || loading > 0 || tooBig || !!building;
+  if (dragged) return; // rebuilding the rows would end the drag; it is done when the drag ends
+  $('merge-list').replaceChildren(...files.map((entry, i) => {
     const row = $('merge-row').content.firstElementChild.cloneNode(true);
     const [up, down, remove] = row.querySelectorAll('button');
     row.querySelector('.name').textContent = row.querySelector('.name').title = entry.name;
     row.querySelector('.count').textContent = entry.count === 1 ? '1 page' : `${entry.count.toLocaleString()} pages`;
     up.disabled = i === 0;
-    down.disabled = i === merging.length - 1;
+    down.disabled = i === files.length - 1;
     up.onclick = () => moveMerge(entry, i - 1, 0);
     down.onclick = () => moveMerge(entry, i + 1, 1);
     remove.onclick = () => {
-      merging.splice(i, 1);
+      files.splice(i, 1);
       if (entry.own) engine('close', { id: entry.id });
       showMerge();
-      ($('merge-list').children[Math.min(i, merging.length - 1)]?.querySelectorAll('button')[2] ?? $('merge-add')).focus();
+      ($('merge-list').children[Math.min(i, files.length - 1)]?.querySelectorAll('button')[2] ?? $('merge-add')).focus();
     };
     for (const [button, what] of [[up, 'up'], [down, 'down']]) button.ariaLabel = `Move ${entry.name} ${what}`;
     remove.ariaLabel = `Remove ${entry.name}`;
@@ -898,14 +1071,12 @@ function showMerge() {
     };
     return row;
   }));
-  const pages = merging.reduce((sum, m) => sum + m.count, 0);
-  $('merge-total').textContent = merging.length ? `${merging.length === 1 ? '1 file' : `${merging.length} files`}, ${pages === 1 ? '1 page' : `${pages.toLocaleString()} pages`}` : 'Add the files you want to put together.';
-  $('merge-go').disabled = merging.length < 2;
 }
 
 function moveMerge(entry, to, button) {
-  merging.splice(merging.indexOf(entry), 1);
-  merging.splice(to, 0, entry);
+  const { files } = merging;
+  files.splice(files.indexOf(entry), 1);
+  files.splice(to, 0, entry);
   showMerge();
   const row = $('merge-list').children[to], buttons = row.querySelectorAll('button');
   row.scrollIntoView({ block: 'nearest' });
@@ -914,19 +1085,17 @@ function moveMerge(entry, to, button) {
 
 // While a row is dragged, the others make room for it straight away.
 $('merge-list').ondragover = (e) => {
-  if (!dragged) return;
+  if (!dragged || e.dataTransfer.types.includes('Files')) return;
   e.preventDefault();
-  const rows = [...$('merge-list').children], from = merging.indexOf(dragged);
+  const { files } = merging, rows = [...$('merge-list').children], from = files.indexOf(dragged);
   let to = rows.findIndex((r) => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
   if (to < 0) to = rows.length;
   if (to > from) to--;
-  if (to !== from) {
-    // Rows are moved, not rebuilt: the browser ends the drag if the dragged one disappears.
-    const row = rows[from];
-    merging.splice(from, 1);
-    merging.splice(to, 0, dragged);
-    if (to > from) rows[to].after(row); else rows[to].before(row);
-  }
+  if (from < 0 || to === from) return;
+  // Rows are moved, not rebuilt: the browser ends the drag if the dragged one disappears.
+  files.splice(from, 1);
+  files.splice(to, 0, dragged);
+  if (to > from) rows[to].after(rows[from]); else rows[to].before(rows[from]);
 };
 $('merge-list').ondrop = (e) => { if (dragged) e.preventDefault(); };
 $('merge-list').ondragend = () => { dragged = null; showMerge(); };
@@ -935,21 +1104,16 @@ $('merge').onclick = openMerge;
 $('merge-add').onclick = () => pickFiles(addToMerge);
 $('merge-cancel').onclick = () => $('merge-dialog').close();
 $('merge-dialog').onclose = () => {
-  for (const m of merging) if (m.own) engine('close', { id: m.id });
-  merging = [];
+  cancelJob(building);
+  made = null;
+  for (const f of merging.files) if (f.own) engine('close', { id: f.id });
+  merging = { files: [], loading: 0 };
+  dragged = null;
 };
-$('merge-form').onsubmit = async (e) => {
+$('merge-form').onsubmit = (e) => {
   e.preventDefault();
-  const list = merging;
-  if (list.length < 2) return;
-  let target;
-  try { target = await chooseSave(`${baseName(list[0].name)} (merged).pdf`, [...docs, ...list]); }
-  catch (err) { $('merge-status').textContent = err.message; }
-  if (!target) return;
-  const contents = assemble(list.map(({ id, name }) => ({ id, name }))); // asked for before closing lets go of the files
-  $('merge-dialog').close();
-  notice(`Saving ${target.name}…`);
-  await save(target, contents);
+  const { files } = merging;
+  if (files.length > 1) saveFrom('merge', `${baseName(files[0].name)} (merged).pdf`, [...docs, ...files], files.map(({ id, name }) => ({ id, name })));
 };
 
 // ---------- printing: the browser's own PDF printing keeps text and lines sharp ----------
@@ -1003,9 +1167,10 @@ $('print-form').onsubmit = async (e) => {
   $('print-go').textContent = 'Preparing…';
   const job = printJob = { cancelled: false };
   try {
+    // Not read from the disk again: it may have changed since, and this is what's on screen.
     const file = doc.clean
       ? await makeCleanCopy(doc, job, (n, of) => { $('print-go').textContent = `Page ${n} of ${of}…`; })
-      : doc.handle ? await doc.handle.getFile() : doc.file;
+      : new Blob([await engine('bytes', { id: doc.id })]);
     if (job.cancelled) return;
     const buffer = await file.arrayBuffer();
     const copy = await engine('layout', { buffer, paper: PAPERS[paper], mode }, [buffer]);
@@ -1048,7 +1213,10 @@ $('page').onkeydown = (e) => {
 };
 
 addEventListener('keydown', (e) => {
-  if (document.querySelector(':popover-open')) return;
+  if ($('text-menu').matches(':popover-open')) {
+    if (!e.ctrlKey) return; // the menu's own keys
+    $('text-menu').hidePopover();
+  }
   if (!document.querySelector('dialog[open]') && !e.ctrlKey && !e.altKey) {
     if (e.key === 'F3') {
       e.preventDefault();
@@ -1079,10 +1247,14 @@ addEventListener('keydown', (e) => {
 });
 
 // ---------- updates ----------
+function offerRestart() {
+  notice('PDF View was updated.', { label: 'Restart now', run: () => location.reload() });
+}
 if ('serviceWorker' in navigator) {
   const hadApp = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadApp) notice('PDF View was updated.', { label: 'Restart now', run: () => location.reload() });
+    updated = hadApp;
+    if (hadApp) offerRestart();
   });
   navigator.serviceWorker.addEventListener('message', ({ data }) => {
     if (data.build) $('build').textContent = $('about-build').textContent = `Version ${data.build}`;

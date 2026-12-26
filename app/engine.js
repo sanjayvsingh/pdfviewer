@@ -3,10 +3,11 @@ import { init } from './vendor/pdfium/index.browser.js';
 import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
+import { LAYERS, attach, restore } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
-const ANNOT_WIDGET = 20;
+const ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
 const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
 const PRINT_DPI = 600, PHOTO_DPI = 200;
 const MAX_CLEAN_PIXELS = 60e6; // posters are cleaned at a lower resolution
@@ -20,6 +21,7 @@ const ERRORS = {
 };
 
 const docs = new Map();
+let built = null; // the new PDF, in a worker that makes one
 const ready = init({
   locateFile: () => new URL('./vendor/pdfium/pdfium.wasm', import.meta.url).href,
 }).then((m) => { m.PDFiumExt_Init(); return m; });
@@ -40,18 +42,119 @@ function readCodes(m, text) {
   return codes;
 }
 
-// The document as the bytes of a new PDF file.
-function saveCopy(m, doc) {
-  const heap = m.pdfium.wasmExports, writer = m.PDFiumExt_OpenFileWriter();
-  try {
-    if (!m.PDFiumExt_SaveAsCopy(doc, writer)) throw new Error('the new file could not be made.');
-    const size = m.PDFiumExt_GetFileWriterSize(writer), out = heap.malloc(size) >>> 0;
-    if (!out) throw new Error('there is not enough memory to make the new file.');
-    m.PDFiumExt_GetFileWriterData(writer, out, size);
-    const bytes = m.pdfium.HEAPU8.slice(out, out + size);
-    heap.free(out);
-    return bytes;
-  } finally { m.PDFiumExt_CloseFileWriter(writer); }
+function openFile(m, buffer) {
+  const heap = m.pdfium.wasmExports;
+  const ptr = heap.malloc(buffer.byteLength) >>> 0;
+  if (!ptr) throw new Error('This file is too large to open.');
+  m.pdfium.HEAPU8.set(new Uint8Array(buffer), ptr);
+  const doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, null);
+  if (!doc) {
+    const code = m.FPDF_GetLastError();
+    heap.free(ptr);
+    throw new Error(ERRORS[code] ?? 'This file could not be opened.');
+  }
+  const formInfo = m.PDFiumExt_OpenFormFillInfo();
+  const form = m.PDFiumExt_InitFormFillEnvironment(doc, formInfo);
+  if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
+
+  return { ptr, size: buffer.byteLength, doc, form, formInfo, text: [] };
+}
+
+function closeFile(m, d) {
+  if (d.form) m.PDFiumExt_ExitFormFillEnvironment(d.form);
+  m.PDFiumExt_CloseFormFillInfo(d.formInfo);
+  m.FPDF_CloseDocument(d.doc);
+  m.pdfium.wasmExports.free(d.ptr);
+}
+
+const PLAIN = 3; // without the old file's encryption
+
+// Writes the document as a new PDF, a piece at a time, so the whole file never has to
+// fit in PDFium's memory.
+function writeFile(m, doc, use, flags = 0) {
+  const heap = m.pdfium.wasmExports, writer = heap.malloc(8);
+  const write = m.pdfium.addFunction((self, data, size) => {
+    use(m.pdfium.HEAPU8.subarray(data >>> 0, (data >>> 0) + size));
+    return 1;
+  }, 'iiii');
+  m.pdfium.setValue(writer, 1, 'i32');
+  m.pdfium.setValue(writer + 4, write, 'i32');
+  const written = m.FPDF_SaveAsCopy(doc, writer, flags);
+  m.pdfium.removeFunction(write);
+  heap.free(writer);
+  if (!written) throw new Error('the new file could not be made.');
+}
+
+// Adds pages, counted from 0, to the end of another document.
+function copyPages(m, to, from, list) {
+  const heap = m.pdfium.wasmExports, indexes = heap.malloc(list.length * 4), at = m.FPDF_GetPageCount(to);
+  list.forEach((v, i) => m.pdfium.setValue(indexes + i * 4, v, 'i32'));
+  const copied = m.FPDF_ImportPagesByIndex(to, from, indexes, list.length, at);
+  heap.free(indexes);
+  return copied && m.FPDF_GetPageCount(to) === at + list.length;
+}
+
+function join(chunks) {
+  const all = new Uint8Array(chunks.reduce((sum, c) => sum + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.length; }
+  return all;
+}
+
+// Tells whether the pieces it is given contain a word, even if split between two. Words
+// start with a slash. This goes through whole files, so it has to be fast.
+function lookFor(word) {
+  const wanted = Uint8Array.from(word, (c) => c.charCodeAt(0));
+  let end = new Uint8Array(0);
+  const within = (bytes) => {
+    for (let at = bytes.indexOf(wanted[0]); at >= 0; at = bytes.indexOf(wanted[0], at + 1)) {
+      let n = 1;
+      while (n < wanted.length && bytes[at + n] === wanted[n]) n++;
+      if (n === wanted.length) return true;
+    }
+    return false;
+  };
+  const look = (bytes) => {
+    look.found ||= within(join([end, bytes.subarray(0, wanted.length)])) || within(bytes);
+    end = join([end, bytes.subarray(-wanted.length)]).slice(1 - wanted.length);
+  };
+  look.found = false;
+  return look;
+}
+
+function hasLayers(m, d, bytes) {
+  const plain = lookFor(LAYERS), packed = lookFor('/ObjStm');
+  plain(bytes);
+  if (plain.found) return true;
+  // Compressed objects can hide the word. Writing the file unpacks them.
+  packed(bytes);
+  if (packed.found) writeFile(m, d.doc, plain, PLAIN);
+  return plain.found;
+}
+
+function hasPopups(m, d, list) {
+  for (const index of new Set(list)) {
+    for (let i = 0, n = m.EPDFPage_GetAnnotCountRaw(d.doc, index); i < n; i++) {
+      const annot = m.EPDFPage_GetAnnotRaw(d.doc, index, i);
+      if (!annot) continue;
+      const type = m.FPDFAnnot_GetSubtype(annot);
+      m.FPDFPage_CloseAnnot(annot);
+      if (type === ANNOT_POPUP) return true;
+    }
+  }
+  return false;
+}
+
+// Returns a copy of the file with what PDFium would lose attached to its pages, or null
+// if there is nothing to lose.
+function prepare(m, d, bytes, list, isForm) {
+  if (isForm) for (const index of new Set(list)) drawForm(m, d, index);
+  else if (!hasLayers(m, d, bytes)) return null;
+  const chunks = [];
+  writeFile(m, d.doc, (c) => chunks.push(c.slice()), PLAIN);
+  const copy = join(chunks);
+  const added = attach(copy, [...new Set(list)].map((i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i)), isForm);
+  return added && join([copy, added]);
 }
 
 function hasFields(m, page) {
@@ -155,20 +258,7 @@ function shrink(k, w, h, at) {
 
 const handlers = {
   open(m, { id, buffer }) {
-    const heap = m.pdfium.wasmExports;
-    const ptr = heap.malloc(buffer.byteLength) >>> 0;
-    if (!ptr) throw new Error('This file is too large to open.');
-    m.pdfium.HEAPU8.set(new Uint8Array(buffer), ptr);
-    const doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, null);
-    if (!doc) {
-      const code = m.FPDF_GetLastError();
-      heap.free(ptr);
-      throw new Error(ERRORS[code] ?? 'This file could not be opened.');
-    }
-    const formInfo = m.PDFiumExt_OpenFormFillInfo();
-    const form = m.PDFiumExt_InitFormFillEnvironment(doc, formInfo);
-    if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
-
+    const d = openFile(m, buffer), { doc } = d, heap = m.pdfium.wasmExports;
     const count = m.FPDF_GetPageCount(doc);
     const sizes = new Float32Array(count * 2);
     const out = heap.malloc(8);
@@ -180,7 +270,7 @@ const handlers = {
       sizes[i * 2 + 1] = h > 0 ? h : 792;
     }
     heap.free(out);
-    docs.set(id, { ptr, doc, form, formInfo, text: [] });
+    docs.set(id, d);
     return { result: { count, sizes }, transfer: [sizes.buffer] };
   },
 
@@ -215,15 +305,12 @@ const handlers = {
     const heap = m.pdfium.wasmExports;
     const num = (ptr, i) => m.pdfium.getValue(ptr + i * 4, 'float');
     const put = (ptr, values) => values.forEach((v, i) => m.pdfium.setValue(ptr + i * 4, v, 'float'));
-    const ptr = heap.malloc(buffer.byteLength) >>> 0;
-    if (!ptr) throw new Error('this file is too large to rearrange for printing.');
-    m.pdfium.HEAPU8.set(new Uint8Array(buffer), ptr);
-    const doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, null);
+    const d = openFile(m, buffer), { doc } = d, isForm = d.form && m.FPDF_GetFormType(doc) > 0;
     const matrix = heap.malloc(24), box = heap.malloc(16);
     try {
-      if (!doc) throw new Error(ERRORS[m.FPDF_GetLastError()] ?? 'the file could not be read.');
       let changed = false;
       for (let i = 0, count = m.FPDF_GetPageCount(doc); i < count; i++) {
+        if (isForm) drawForm(m, d, i);
         const page = m.FPDF_LoadPage(doc, i);
         if (!page) continue;
         // PDFium's rectangle order is left, top, right, bottom.
@@ -253,44 +340,67 @@ const handlers = {
         m.FPDF_ClosePage(page);
       }
       if (!changed) return { result: null };
-      const bytes = saveCopy(m, doc);
-      return { result: bytes, transfer: [bytes.buffer] };
+      const chunks = [];
+      writeFile(m, doc, (c) => chunks.push(c.slice()));
+      return { result: new Blob(chunks) };
     } finally {
-      if (doc) m.FPDF_CloseDocument(doc);
+      closeFile(m, d);
       heap.free(matrix);
       heap.free(box);
-      heap.free(ptr);
     }
   },
 
-  // Makes a new PDF from pages of open files, in the order given. Each part is
-  // { id, name, pages }, with pages counted from 0, or missing for the whole file.
-  assemble(m, { parts }) {
-    const heap = m.pdfium.wasmExports, out = m.FPDF_CreateNewDocument();
-    try {
-      for (const { id, name, pages } of parts) {
-        const d = docs.get(id);
-        if (!d) throw new Error(`${name} was closed.`);
-        const list = pages ?? Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => i);
-        const isForm = d.form && m.FPDF_GetFormType(d.doc) > 0;
-        if (isForm) for (const index of new Set(list)) drawForm(m, d, index);
-        const at = m.FPDF_GetPageCount(out), indexes = heap.malloc(list.length * 4);
-        list.forEach((v, i) => m.pdfium.setValue(indexes + i * 4, v, 'i32'));
-        const copied = m.FPDF_ImportPagesByIndex(out, d.doc, indexes, list.length, at);
-        heap.free(indexes);
-        if (!copied || m.FPDF_GetPageCount(out) !== at + list.length) throw new Error(`the pages of ${name} could not be copied.`);
-        if (!isForm) continue;
-        // Fields don't work outside their form, so what they show becomes part of the page.
-        for (let i = at; i < at + list.length; i++) {
-          const page = m.FPDF_LoadPage(out, i);
-          if (!page) continue;
-          if (hasFields(m, page)) m.FPDFPage_Flatten(page, 0);
-          m.FPDF_ClosePage(page);
-        }
+  // The open file itself, for a build worker to work on.
+  bytes(m, { id }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const { buffer } = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
+    return { result: buffer, transfer: [buffer] };
+  },
+
+  // Making a new PDF happens in a worker of its own: `append` once for each file, then
+  // `finish`. pages are counted from 0, in the order wanted, or missing for the whole file.
+  append(m, { buffer, name, pages }) {
+    built ??= { doc: m.FPDF_CreateNewDocument(), repair: [] };
+    const out = built.doc, at = m.FPDF_GetPageCount(out);
+    let d = openFile(m, buffer);
+    const list = pages ?? Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => i);
+    const isForm = d.form !== 0 && m.FPDF_GetFormType(d.doc) > 0;
+    const repair = hasPopups(m, d, list);
+    let prepared;
+    try { prepared = prepare(m, d, new Uint8Array(buffer), list, isForm); } catch (e) { throw new Error(`${name}: ${e.message}`); }
+    if (prepared) { closeFile(m, d); d = openFile(m, prepared); }
+    let copied;
+    if (isForm) {
+      // Fields don't work outside their form, so the ones on show become part of the page.
+      // This is done in a document in between, so that nothing of the form itself, such as
+      // what hidden fields hold, ends up in the new file.
+      const between = m.FPDF_CreateNewDocument();
+      copied = copyPages(m, between, d.doc, list);
+      for (let i = 0; copied && i < list.length; i++) {
+        const page = m.FPDF_LoadPage(between, i);
+        if (!page) continue;
+        if (hasFields(m, page)) m.FPDFPage_Flatten(page, 0);
+        m.FPDF_ClosePage(page);
       }
-      const bytes = saveCopy(m, out);
-      return { result: bytes, transfer: [bytes.buffer] };
-    } finally { m.FPDF_CloseDocument(out); }
+      copied &&= copyPages(m, out, between, list.map((_, i) => i));
+      m.FPDF_CloseDocument(between);
+    } else copied = copyPages(m, out, d.doc, list);
+    closeFile(m, d);
+    if (!copied) throw new Error(`the pages of ${name} could not be copied.`);
+    if (prepared || repair) for (let i = at; i < at + list.length; i++) built.repair.push(m.EPDFDoc_GetPageObjectNumberByIndex(out, i));
+    return { result: null };
+  },
+
+  finish(m) {
+    const chunks = [];
+    writeFile(m, built.doc, (c) => chunks.push(c.slice()));
+    if (built.repair.length) {
+      const all = join(chunks);
+      const added = restore(all, built.repair);
+      chunks.splice(0, chunks.length, all, ...(added ? [added] : []));
+    }
+    return { result: new Blob(chunks, { type: 'application/pdf' }) };
   },
 
   // Searches pages from `from` up to `to`, but stops after a moment so pages can be
@@ -447,10 +557,7 @@ const handlers = {
     const d = docs.get(id);
     if (!d) return { result: null };
     docs.delete(id);
-    if (d.form) m.PDFiumExt_ExitFormFillEnvironment(d.form);
-    m.PDFiumExt_CloseFormFillInfo(d.formInfo);
-    m.FPDF_CloseDocument(d.doc);
-    m.pdfium.wasmExports.free(d.ptr);
+    closeFile(m, d);
     return { result: null };
   },
 };

@@ -113,9 +113,12 @@ Press `Ctrl+M`. The list starts with your open tabs. Add more with **Add files**
 
 Extracting and merging never change the original files, and text stays sharp and searchable. In the new file:
 
-- Filled-in form fields keep what they show, but can't be edited any more.
-- Bookmarks, and links that jump to another page, don't carry over. Web links do.
+- Filled-in form fields keep what they show, but can't be edited any more. Hidden fields are left out.
+- Layers keep working, and layers that are switched off stay off. Their contents are still in the file, as in the original.
+- Bookmarks, and links that jump to another page, don't carry over. Web links and comments do.
 - Pages you left out are really gone, not just hidden.
+
+A new file can be about 1 to 2 GB, depending on the files it is made from. PDF View tells you if they are too large.
 
 ## Update
 
@@ -158,6 +161,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/find-text.js` | Text matching for search |
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
+| `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |

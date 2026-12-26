@@ -42,7 +42,9 @@ const stopSoon = (ms) => { clearTimeout(stopTimer); stopTimer = setTimeout(() =>
 
 const server = http.createServer((req, res) => {
   if (req.headers.host !== `localhost:${PORT}` || req.method !== 'GET') return res.writeHead(403).end();
-  const { pathname } = new URL(req.url, `http://localhost:${PORT}`);
+  const address = URL.parse(req.url, `http://localhost:${PORT}`);
+  if (!address) return res.writeHead(400).end();
+  const { pathname } = address;
   if (pathname === '/alive') {
     pages++;
     clearTimeout(stopTimer);
