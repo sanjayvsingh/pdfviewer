@@ -111,3 +111,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 #merge-list .count { margin: 0 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #merge-add { border-color: var(--line); margin-right: 8px; }
 #merge-total { color: var(--muted); }
+
+#get-app { max-width: 460px; margin-top: 28px; padding: 0 20px; text-align: center; }
+#get-app p { margin: 10px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+#empty #install, #empty #install:hover { padding: 9px 20px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }

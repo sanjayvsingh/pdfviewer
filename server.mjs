@@ -1,41 +1,13 @@
 // Used only to install or update the app. It serves the app folder to this
 // computer alone, opens the update page, and stops when that page is closed.
 import http from 'node:http';
-import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
+import { build as prepare, TYPES, CSP } from './build.mjs';
 
 const PORT = 47823; // the installed app is tied to this address; don't change it
-const ROOT = path.join(import.meta.dirname, 'app');
-const NOT_CACHED = new Set(['/sw.js', '/update.html', '/update.js', '/update.css']);
-const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.wasm': 'application/wasm',
-};
-const CSP = [
-  "default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self'", "connect-src 'self'",
-  "style-src 'self'", "img-src 'self' blob:", "manifest-src 'self'", 'frame-src blob:', "object-src blob:",
-  "base-uri 'none'", "form-action 'none'",
-].join('; ');
-
-const files = new Map();
-for (const entry of readdirSync(ROOT, { recursive: true, withFileTypes: true })) {
-  const full = path.join(entry.parentPath, entry.name);
-  if (entry.isFile() && TYPES[path.extname(full)]) {
-    files.set('/' + path.relative(ROOT, full).replaceAll('\\', '/'), readFileSync(full));
-  }
-}
-const hash = createHash('sha256').update(CSP);
-for (const name of [...files.keys()].sort()) hash.update(name).update(files.get(name));
-const now = new Date();
-const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
-const build = `${day}-${hash.digest('hex').slice(0, 7)}`;
-files.set('/', files.get('/index.html'));
-files.delete('/index.html');
-const cached = [...files.keys()].filter((f) => !NOT_CACHED.has(f));
-files.set('/sw.js', Buffer.from(files.get('/sw.js').toString()
-  .replace("'__BUILD__'", JSON.stringify(build)).replace("'__FILES__'", JSON.stringify(cached))));
+const { version: build, files } = prepare();
 
 let pages = 0, stopTimer;
 const stopSoon = (ms) => { clearTimeout(stopTimer); stopTimer = setTimeout(() => process.exit(0), ms); };
@@ -53,10 +25,10 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (pathname === '/build') return res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end(build);
-  const body = files.get(pathname);
+  const name = pathname.slice(1) || 'index.html', body = files.get(name);
   if (!body) return res.writeHead(404).end();
   res.writeHead(200, {
-    'Content-Type': TYPES[path.extname(pathname) || '.html'], 'Content-Length': body.length,
+    'Content-Type': TYPES[path.extname(name)], 'Content-Length': body.length,
     'Cache-Control': 'no-store', 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff',
   }).end(body);
 });

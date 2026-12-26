@@ -2,7 +2,7 @@
 
 A small, fast PDF viewer for Windows. It opens files in tabs, prints them, pulls pages out, joins files together, and stays out of the way.
 
-PDF View runs as an installed web app in Chrome. It has its own window, icon and Start menu entry, works without an internet connection, and never sends your files anywhere. There is no EXE to build or sign, so it also runs on PCs where Smart App Control blocks unsigned programs.
+PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
 ![PDF View with several files open in tabs](docs/screenshot.png)
 
@@ -26,23 +26,16 @@ Editing, annotations, signatures and OCR are deliberately left out.
 
 ## Install
 
-You need Windows, [Google Chrome](https://www.google.com/chrome/), and [Node.js](https://nodejs.org/) 22 or later. Node is only used to install and update the app, not to run it.
+1. Open **[sanjayvsingh.github.io/pdfviewer](https://sanjayvsingh.github.io/pdfviewer/)** in Chrome or Edge on Windows.
+2. Click **Install PDF View**, and confirm. If the button isn't there, use the install icon at the end of the address bar.
 
-1. Download this repository, or clone it:
-   ```
-   git clone https://github.com/sanjayvsingh/pdfviewer.git
-   ```
-2. Double-click `update.cmd`. A page opens in Chrome.
-3. When the page says the version is ready, click **Install PDF View**.
-4. Close the page. The command window closes by itself a few seconds later.
-
-PDF View is now in the Start menu. Edge is built on the same engine and may work too, but it hasn't been tested.
+PDF View is now in the Start menu, and works without the internet.
 
 ### Make it your default PDF app
 
 1. Right-click any PDF in File Explorer and choose **Open with > Choose another app**.
 2. Pick **PDF View** and click **Always**.
-3. The first time, Chrome may ask whether PDF View can open PDF files. Allow it.
+3. The first time, the browser may ask whether PDF View can open PDF files. Allow it.
 
 ## Use
 
@@ -120,40 +113,38 @@ Extracting and merging never change the original files, and text stays sharp and
 
 A new file can be about 1 to 2 GB, depending on the files it is made from. PDF View tells you if they are too large.
 
-## Update
+## Updates
 
-After changing the code, or pulling a newer version:
+PDF View updates itself. A few seconds after it opens, and every six hours while it stays open, it looks for a new version and downloads it in the background. The new version takes over the next time you open PDF View, and a note says so. It never restarts by itself while files are open.
 
-1. Double-click `update.cmd`.
-2. Wait for the page to say the new version is ready, then close it.
-3. If PDF View is open, click **Restart now** in its yellow bar. Restarting closes your open tabs.
-
-You don't need to install it again. The version is shown in the PDF View window when no file is open. A change to the app's name, icon or file types may take longer to show up, because Chrome updates those separately; reinstalling applies them at once.
+The version is shown in the PDF View window when no file is open, and under **About**. A change to the app's name, icon or file types may take longer to show up, because the browser updates those separately.
 
 ## Uninstall
 
-Open PDF View, click the **⋮** menu in its title bar, and choose **Uninstall PDF View**. Then delete this folder.
+Open PDF View, click the **⋮** menu in its title bar, and choose **Uninstall PDF View**.
 
 ## Privacy
 
 - PDFs are read and drawn on your computer.
-- The app's content security policy blocks it from connecting to any other site.
+- Once the offline copy is made, on the first visit, a content security policy blocks the app from connecting to any other site.
 - There is no tracking, account or telemetry.
-- The update server only accepts connections from your own computer, and only runs while the update page is open.
+- The app comes from GitHub Pages, so GitHub sees that a computer looked for an update, as with any website. It sees nothing about your files.
 
 ## How it works
 
-PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine Chrome itself uses, compiled to WebAssembly. The rest is plain HTML, CSS and JavaScript, with no framework and no build step.
+PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine Chrome itself uses, compiled to WebAssembly. The rest is plain HTML, CSS and JavaScript, with no framework.
 
-- **Offline:** `update.cmd` starts a small local server. A service worker copies the whole app into Chrome, and the server stops. From then on the app loads from that copy.
+- **Offline:** a service worker copies the whole app into the browser, and the app always loads from that copy.
+- **Updates:** each version has a list of its files and their SHA-256 hashes. Only files that changed are downloaded, and a version is used only if every file matches the list.
 - **Responsive:** PDFium runs in a background thread, so a slow page doesn't freeze the window.
 - **Removing backgrounds:** in a digital PDF, each page is drawn with and without its text, and the difference is the text. For the rest, and for scans, the most common shade around each spot is taken as the background, and only what stands out from it is kept.
 - **Light on memory:** only the pages near the visible area are drawn. The file itself is held in memory while its tab is open.
 
 | Path | Purpose |
 |---|---|
-| `update.cmd` | Installs or updates the app |
-| `server.mjs` | Local server used by `update.cmd` |
+| `build.mjs` | Gets the files ready: adds the version, the file list and the security policy |
+| `.github/workflows/release.yml` | Puts a release on the website |
+| `update.cmd`, `server.mjs` | Install a test copy from this folder |
 | `app/index.html`, `app/style.css` | The window |
 | `app/main.js` | Tabs, scrolling, zoom, selecting, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
@@ -166,20 +157,42 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
 | `app/icons/` | App icon: `icon.svg` is the original, the PNGs are made from it |
-| `app/update.*` | The install and update page |
+| `app/update.*` | The page `update.cmd` opens. It isn't on the website |
 | `app/vendor/pdfium/` | PDFium and its licenses |
 
-The app is tied to the address `localhost:47823`. Changing the port in `server.mjs` makes Chrome treat it as a different app, which has to be installed again.
+## Develop
+
+You need [Node.js](https://nodejs.org/) 22 or later.
+
+1. Clone the repository and change the code.
+2. Double-click `update.cmd`. It copies the app from this folder into Chrome, at `localhost:47823`, and a page tells you when it is ready.
+3. The first time, click **Install PDF View** on that page. After that, click **Restart now** in the test copy if it is open.
+
+The test copy is separate from the one installed from the website, and has a date for a version. Both are called PDF View, so uninstall the test copy if you don't need it.
+
+### Release
+
+Pushing to `main` changes nothing for users. To send out a new version, publish a release with a tag such as `v1.2.0`:
+
+```
+gh release create v1.2.0 --title "PDF View 1.2.0" --notes "What changed"
+```
+
+A workflow then puts it on the website, usually within a couple of minutes. **What's new** in the app opens the release's notes. Pre-releases are put on the website only once you turn them into full releases.
+
+For a copy of this repository, set this up once: under **Settings > Pages**, set the source to **GitHub Actions**, and under **Settings > Environments > github-pages**, allow deployments from tags that match `v*`.
+
+To undo a bad release, revert the change and release it with a new, higher version number.
 
 ## Troubleshooting
 
-**The update page has no Install button.** PDF View is probably already installed in this Chrome profile. Check the Start menu, or open `chrome://apps`.
+**There is no Install button.** PDF View is probably installed already. Check the Start menu, or open `chrome://apps` (`edge://apps` in Edge). Other browsers can't install it.
 
-**"An update page is already open."** Close the other update page, wait a few seconds, and run `update.cmd` again.
+**Printing says it needs the browser's PDF viewer.** In Chrome, go to `chrome://settings/content/pdfDocuments` and choose **Open PDFs in Chrome**.
 
-**Printing says it needs the browser's PDF viewer.** Go to `chrome://settings/content/pdfDocuments` and choose **Open PDFs in Chrome**.
+**PDF View stopped working after clearing browsing data.** That removes the offline copy. Open PDF View once while connected to the internet to restore it.
 
-**PDF View stopped working after clearing browsing data.** Clearing Chrome's site data removes the offline copy. Run `update.cmd` to restore it.
+**`update.cmd` says an update page is already open.** Close the other update page, wait a few seconds, and run it again.
 
 ## Third-party software
 

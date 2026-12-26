@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-new EventSource('/alive'); // the update server stops by itself when this page closes
+new EventSource('alive'); // the update server stops by itself when this page closes
 
 let prompt = null, done = false;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); prompt = e; show(); });
@@ -30,20 +30,21 @@ function runningBuild(worker) {
 }
 
 try {
-  const wanted = await (await fetch('/build', { cache: 'no-store' })).text();
-  const reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+  const wanted = await (await fetch('build', { cache: 'no-store' })).text();
+  const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
   await reg.update();
   let failed = false;
   reg.installing?.addEventListener('statechange', (e) => { if (e.target.state === 'redundant') failed = true; });
   const deadline = Date.now() + 30000;
   while ((await runningBuild(reg.active)) !== wanted) {
+    reg.waiting?.postMessage('skipWaiting'); // don't wait until PDF View is closed
     if (failed || Date.now() > deadline) throw new Error('the new version could not be copied');
     await new Promise((r) => setTimeout(r, 100));
   }
   // Added only now, so Chrome reads the new name and icons, not the previous version's.
   const manifest = document.createElement('link');
   manifest.rel = 'manifest';
-  manifest.href = '/manifest.webmanifest';
+  manifest.href = 'manifest.webmanifest';
   document.head.append(manifest);
   done = true;
   $('status').textContent = `Version ${wanted} is ready.`;

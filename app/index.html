@@ -6,10 +6,10 @@
 <meta name="theme-color" content="#f7f7f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#2a2b2e" media="(prefers-color-scheme: dark)">
 <title>PDF View</title>
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" href="/icons/pdf-32.png">
-<link rel="stylesheet" href="/style.css">
-<script type="module" src="/main.js"></script>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/pdf-32.png">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="main.js"></script>
 </head>
 <body>
 <div id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-action" hidden></button> <button id="notice-close" aria-label="Dismiss">✕</button></div>
@@ -58,6 +58,7 @@
   <div id="empty">
     <p>Drop PDFs here, or <button id="open-empty">choose files</button></p>
     <p id="build"></p>
+    <div id="get-app" hidden><button id="install" class="primary" hidden>Install PDF View</button><p id="get-app-text"></p></div>
   </div>
 </main>
 <div id="text-menu" popover role="menu">
@@ -106,7 +107,7 @@
 <template id="merge-row"><li draggable="true"><span class="grip"><svg viewBox="0 0 320 512" width="9" height="14" fill="currentColor" aria-hidden="true"><path d="M128 40c0-22.1-17.9-40-40-40L40 0C17.9 0 0 17.9 0 40L0 88c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zm0 192c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zM0 424l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40zM320 40c0-22.1-17.9-40-40-40L232 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zM192 232l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40zM320 424c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48z"/></svg></span><span class="name"></span><span class="count"></span><button type="button" class="icon-btn" title="Move up"><svg viewBox="0 0 448 512" width="10" height="12" fill="currentColor" aria-hidden="true"><path d="M201.4 105.4c12.5-12.5 32.8-12.5 45.3 0l192 192c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L224 173.3 54.6 342.6c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3l192-192z"/></svg></button><button type="button" class="icon-btn" title="Move down"><svg viewBox="0 0 448 512" width="10" height="12" fill="currentColor" aria-hidden="true"><path d="M201.4 406.6c12.5 12.5 32.8 12.5 45.3 0l192-192c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 338.7 54.6 169.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l192 192z"/></svg></button><button type="button" class="icon-btn" title="Remove from the list"><svg viewBox="0 0 384 512" width="9" height="12" fill="currentColor" aria-hidden="true"><path d="M55.1 73.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L147.2 256 9.9 393.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192.5 301.3 329.9 438.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.8 256 375.1 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192.5 210.7 55.1 73.4z"/></svg></button></li></template>
 
 <dialog id="about-dialog" aria-labelledby="about-title">
-  <img src="/icons/pdf-128.png" width="64" height="64" alt="">
+  <img src="icons/pdf-128.png" width="64" height="64" alt="">
   <h1 id="about-title">PDF View</h1>
   <p id="about-build"></p>
   <p>© Sanjay Singh, 2026</p>

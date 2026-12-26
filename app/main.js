@@ -12,7 +12,7 @@ const MAX_PIXELS = 32e6; // per page image; beyond this it is stretched slightly
 // ---------- engine ----------
 // Runs engine.js in a background thread. `call` asks it for something; `stop` ends it.
 function startEngine(onCrash) {
-  const worker = new Worker('/engine.js', { type: 'module' });
+  const worker = new Worker(new URL('engine.js', import.meta.url), { type: 'module' });
   const calls = new Map();
   let nextCall = 1;
   worker.onmessage = ({ data: { call, result, error } }) => {
@@ -46,10 +46,11 @@ $('notice-close').onclick = () => { $('notice').hidden = true; };
 const docs = [];
 let active = null;
 let nextDoc = 1;
-let opening = Promise.resolve();
+let opening = Promise.resolve(), waitingToOpen = 0;
 
 // Items are { file } or { handle }. Files open one after another so tabs keep their order.
 function openItems(items, startedAt = performance.now()) {
+  waitingToOpen++;
   opening = opening.then(async () => {
     if ($('notice-action').hidden) $('notice').hidden = true; // clear old errors, keep the update notice
     const failed = [];
@@ -58,7 +59,7 @@ function openItems(items, startedAt = performance.now()) {
       catch (e) { failed.push(`${item.handle?.name ?? item.file?.name}: ${e.message}`); }
     }
     if (failed.length) notice(failed.join('  '));
-  });
+  }).finally(() => { waitingToOpen--; });
   return opening;
 }
 
@@ -115,7 +116,10 @@ let firstLaunch = true;
 window.launchQueue?.setConsumer((params) => {
   const startedAt = firstLaunch ? 0 : performance.now();
   firstLaunch = false;
-  if (params.files?.length) openItems(params.files.map((handle) => ({ handle })), startedAt);
+  if (!params.files?.length) return;
+  openItems(params.files.map((handle) => ({ handle })), startedAt);
+  localStorage.setItem('pdf-view-opens-pdfs', 'yes');
+  setTimeout(showGetApp); // at launch, this can run before the rest of the page is set up
 });
 
 addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); view.classList.add('drop'); });
@@ -1246,18 +1250,118 @@ addEventListener('keydown', (e) => {
   if (run) { e.preventDefault(); run(); }
 });
 
-// ---------- updates ----------
-function offerRestart() {
-  notice('PDF View was updated.', { label: 'Restart now', run: () => location.reload() });
+// ---------- installing ----------
+// Shown while no file is open: how to install, or how to make PDF View open PDFs.
+let installPrompt = null, installed = false;
+const inWindow = matchMedia('(display-mode: standalone)').matches;
+
+function showGetApp() {
+  const offline = navigator.serviceWorker?.controller
+    ? ' It works without the internet too.' : ' Keep this page open while it gets ready to work without the internet…';
+  const setDefault = 'To open PDFs by double-clicking them, right-click any PDF in File Explorer and choose Open with > Choose another app > PDF View > Always.';
+  let text;
+  if (inWindow) text = localStorage.getItem('pdf-view-opens-pdfs') ? '' : setDefault;
+  else if (installed) text = `PDF View is installed. ${setDefault}${offline}`;
+  else if (installPrompt) text = `It gets its own window and Start menu entry, and your files never leave this computer.${offline}`;
+  else if ('onbeforeinstallprompt' in window) text = "To install PDF View, use the install icon at the end of the address bar, or look for Install in the browser's menu. If you have installed it already, open it from the Start menu.";
+  else text = 'To install PDF View, open this page in Chrome or Edge.';
+  $('install').hidden = !installPrompt;
+  $('get-app-text').textContent = text;
+  $('get-app').hidden = !text;
 }
-if ('serviceWorker' in navigator) {
-  const hadApp = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    updated = hadApp;
-    if (hadApp) offerRestart();
+showGetApp();
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; showGetApp(); });
+addEventListener('appinstalled', () => { installPrompt = null; installed = true; showGetApp(); });
+$('install').onclick = () => installPrompt?.prompt();
+
+// ---------- updates ----------
+// A new version is downloaded in the background and takes over the next time PDF View is
+// opened. `updated` is set if it has taken over already, while this window was open.
+const CHECK_EVERY = 6 * 60 * 60 * 1000, RETRY_AFTER = 20 * 1000;
+let registration = null, offered = null;
+
+function offerRestart() {
+  notice(updated ? 'PDF View was updated. Restart it to go on.' : 'A new version is ready for the next time you open PDF View. Restarting now closes your files.', { label: 'Restart now', run: restart });
+}
+
+function restart() {
+  if (!registration?.waiting) { location.reload(); return; }
+  navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
+  registration.waiting.postMessage('skipWaiting');
+}
+
+// Shows a notice once nothing else is using the notice bar.
+function whenQuiet(show) {
+  if ($('notice').hidden) show(); else setTimeout(() => whenQuiet(show), 5000);
+}
+
+function showVersion(version) {
+  $('build').textContent = $('about-build').textContent = `Version ${version}`;
+  const last = localStorage.getItem('pdf-view-version');
+  localStorage.setItem('pdf-view-version', version);
+  if (!last || last === version) return;
+  const isRelease = /^\d+\.\d+\.\d+$/.test(version);
+  whenQuiet(() => notice(`PDF View was updated to version ${version}.`, isRelease && {
+    label: "What's new", run: () => { $('notice').hidden = true; open(`https://github.com/sanjayvsingh/pdfviewer/releases/tag/v${version}`, '_blank', 'noopener'); },
+  }));
+}
+
+function offerWaiting() {
+  const { waiting } = registration;
+  if (!waiting || waiting === offered || !navigator.serviceWorker.controller) return;
+  offered = waiting;
+  whenQuiet(() => { if (registration.waiting === waiting) offerRestart(); });
+}
+
+function follow(worker) {
+  worker?.addEventListener('statechange', () => {
+    if (worker.state === 'installed') offerWaiting();
+    // The very first copy failed, and the browser won't try again by itself.
+    if (worker.state === 'redundant' && !registration.active) setTimeout(checkForUpdate, RETRY_AFTER);
   });
-  navigator.serviceWorker.addEventListener('message', ({ data }) => {
-    if (data.build) $('build').textContent = $('about-build').textContent = `Version ${data.build}`;
+}
+const onUpdateFound = (e) => follow(e.target.installing);
+
+async function checkForUpdate() {
+  try {
+    if (registration?.active) { await registration.update(); return; }
+    const sw = navigator.serviceWorker, known = await sw.getRegistration();
+    const isOurs = known?.scope === new URL('./', location.href).href;
+    registration = isOurs ? known : await sw.register('sw.js', { updateViaCache: 'none' });
+    registration.addEventListener('updatefound', onUpdateFound);
+    follow(registration.installing); // the browser may have found one before we looked
+    offerWaiting();
+    if (isOurs) await registration.update();
+  } catch { // no internet, or update.cmd isn't running
+    if (!registration?.active) setTimeout(checkForUpdate, RETRY_AFTER);
+  }
+}
+
+const isBusy = () => docs.length > 0 || waitingToOpen > 0 || !!document.querySelector('dialog[open]');
+
+// The browser only changes versions when nothing uses the old one, and a forgotten tab of
+// the website counts. So the app's own window asks for it when it closes.
+if (inWindow) addEventListener('pagehide', () => registration?.waiting?.postMessage('closing'));
+
+if ('serviceWorker' in navigator) {
+  let hadApp = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
+    if (hadApp) {
+      updated = true;
+      await opening;
+      if (isBusy()) offerRestart(); else location.reload(); // nothing to lose
+      return;
+    }
+    hadApp = true; // the first copy is ready
+    showGetApp();
+    navigator.serviceWorker.controller.postMessage('build');
+  });
+  navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
+    if (data.build) showVersion(data.build);
+    if (data === 'in use?') ports[0].postMessage(isBusy());
   });
   navigator.serviceWorker.controller?.postMessage('build');
+  // Opening a file comes first.
+  setTimeout(checkForUpdate, hadApp ? 3000 : 0);
+  setInterval(checkForUpdate, CHECK_EVERY);
 }
