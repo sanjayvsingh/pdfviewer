@@ -1,5 +1,6 @@
 import { writePdf } from './pdf-writer.js';
 import { arrange, hit, unitAt, highlight } from './select-text.js';
+import { parsePages } from './page-list.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -91,13 +92,13 @@ async function openOne({ file, handle }, startedAt) {
   activate(doc);
 }
 
-async function pickFiles() {
+async function pickFiles(use = openItems) {
   try {
     const handles = await showOpenFilePicker({
       id: 'pdfs', multiple: true,
       types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
     });
-    openItems(handles.map((handle) => ({ handle })));
+    use(handles.map((handle) => ({ handle })));
   } catch (e) {
     if (e.name !== 'AbortError') notice(e.message);
   }
@@ -111,9 +112,10 @@ window.launchQueue?.setConsumer((params) => {
   if (params.files?.length) openItems(params.files.map((handle) => ({ handle })), startedAt);
 });
 
-addEventListener('dragover', (e) => { e.preventDefault(); view.classList.add('drop'); });
+addEventListener('dragover', (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); view.classList.add('drop'); });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) view.classList.remove('drop'); });
 addEventListener('drop', (e) => {
+  if (!e.dataTransfer.types.includes('Files')) return;
   e.preventDefault();
   view.classList.remove('drop');
   takeFiles(e.dataTransfer);
@@ -134,8 +136,50 @@ async function takeFiles(transfer) {
     const h = await handle.catch(() => null);
     return h?.kind === 'file' ? { file, handle: h } : { file };
   }));
-  openItems(resolved, startedAt);
+  if ($('merge-dialog').open) addToMerge(resolved); else openItems(resolved, startedAt);
 }
+
+// ---------- saving new files ----------
+const baseName = (name) => name.replace(/\.pdf$/i, '');
+
+// Asks where to save. Returns null if cancelled. Files in `inUse` can't be replaced.
+async function chooseSave(suggestedName, inUse) {
+  let target;
+  try {
+    target = await showSaveFilePicker({
+      id: 'pdfs', suggestedName, types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') return null;
+    throw e;
+  }
+  for (const d of inUse) {
+    if (d.handle && await d.handle.isSameEntry(target)) throw new Error(`${target.name} is in use here. Save under a different name.`);
+  }
+  return target;
+}
+
+// Writes the contents once they are ready. Nothing is written if they come to null.
+async function save(target, contents) {
+  let saved = false;
+  try {
+    const blob = await contents;
+    if (blob) {
+      const out = await target.createWritable();
+      await out.write(blob);
+      await out.close();
+      saved = true;
+      notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
+    }
+  } catch (e) {
+    notice(`Could not save ${target.name}: ${e.message}`);
+  } finally {
+    // Choosing a new name creates an empty file; don't leave it behind.
+    if (!saved && (await target.getFile().catch(() => null))?.size === 0) await target.remove?.().catch(() => {});
+  }
+}
+
+const assemble = (parts) => engine('assemble', { parts }).then((bytes) => new Blob([bytes], { type: 'application/pdf' }));
 
 // ---------- tabs ----------
 function addTab(doc) {
@@ -174,7 +218,7 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'find', 'page']) $(id).disabled = !doc;
+  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
@@ -744,50 +788,169 @@ async function saveCleanCopy() {
   const doc = active;
   if (!doc?.clean || exporting) return;
   let target;
-  try {
-    target = await showSaveFilePicker({
-      id: 'pdfs', suggestedName: `${doc.name.replace(/\.pdf$/i, '')} (clean).pdf`,
-      types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
-    });
-  } catch (e) {
-    if (e.name !== 'AbortError') notice(e.message);
-    return;
-  }
-  for (const d of docs) {
-    if (d.handle && await d.handle.isSameEntry(target)) {
-      notice(`${target.name} is open in PDF View. Save the clean copy under a different name.`);
-      return;
-    }
-  }
+  try { target = await chooseSave(`${baseName(doc.name)} (clean).pdf`, docs); } catch (e) { notice(e.message); }
+  if (!target) return;
   const job = exporting = { cancelled: false };
   $('clean-save').disabled = true;
   $('clean-cancel').hidden = false;
-  let saved = false;
-  try {
-    const blob = await makeCleanCopy(doc, job, (n, of) => { $('clean-progress').textContent = `Cleaning page ${n} of ${of}`; });
-    if (blob) {
-      const out = await target.createWritable();
-      await out.write(blob);
-      await out.close();
-      saved = true;
-      notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
-    }
-  } catch (e) {
-    notice(`Could not save the clean copy: ${e.message}`);
-  } finally {
-    // Choosing a new name creates an empty file; don't leave it behind.
-    if (!saved && (await target.getFile().catch(() => null))?.size === 0) await target.remove?.().catch(() => {});
-    exporting = null;
-    $('clean-save').disabled = false;
-    $('clean-cancel').hidden = true;
-    $('clean-progress').textContent = '';
-  }
+  await save(target, makeCleanCopy(doc, job, (n, of) => { $('clean-progress').textContent = `Cleaning page ${n} of ${of}`; }));
+  exporting = null;
+  $('clean-save').disabled = false;
+  $('clean-cancel').hidden = true;
+  $('clean-progress').textContent = '';
 }
 
 $('clean').onclick = toggleClean;
 $('clean-mode').onchange = $('clean-strength').onchange = $('clean-original').onchange = changeClean;
 $('clean-save').onclick = saveCleanCopy;
 $('clean-cancel').onclick = () => { if (exporting) exporting.cancelled = true; };
+
+// ---------- extracting pages ----------
+let extracting = null;
+
+function openExtract() {
+  if (!active?.count) return;
+  extracting = active;
+  $('extract-name').textContent = `From ${extracting.name}, ${extracting.count === 1 ? '1 page' : `${extracting.count.toLocaleString()} pages`}`;
+  $('extract-pages').value = visiblePage() + 1;
+  $('extract-clean').hidden = !extracting.clean;
+  checkExtract();
+  $('extract-dialog').showModal();
+  $('extract-pages').select();
+}
+
+function checkExtract() {
+  const { pages, list, error } = parsePages($('extract-pages').value, extracting.count);
+  $('extract-status').textContent = error ?? (pages.length === 1 ? '1 page will be saved.' : `${pages.length.toLocaleString()} pages will be saved.`);
+  $('extract-go').disabled = !!error;
+  return { pages, list };
+}
+
+$('extract').onclick = openExtract;
+$('extract-pages').oninput = checkExtract;
+$('extract-cancel').onclick = () => $('extract-dialog').close();
+$('extract-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const doc = extracting, { pages, list } = checkExtract();
+  if (!pages) return;
+  let target;
+  try { target = await chooseSave(`${baseName(doc.name)} (${pages.length === 1 ? 'page' : 'pages'} ${list.slice(0, 40)}).pdf`, docs); }
+  catch (err) { $('extract-status').textContent = err.message; }
+  if (!target) return;
+  $('extract-dialog').close();
+  notice(`Saving ${target.name}…`);
+  await save(target, assemble([{ id: doc.id, name: doc.name, pages }]));
+};
+
+// ---------- merging files ----------
+// Entries are { id, name, count, handle, own }. The engine holds `own` files only for this window.
+let merging = [], dragged = null;
+
+function openMerge() {
+  merging = docs.filter((d) => d.count).map(({ id, name, count, handle }) => ({ id, name, count, handle, own: false }));
+  $('merge-status').textContent = '';
+  showMerge();
+  $('merge-dialog').showModal();
+  $('merge-add').focus();
+}
+
+async function addToMerge(items) {
+  const failed = [], list = merging;
+  $('merge-status').textContent = '';
+  for (const { file: given, handle } of items) {
+    const name = handle?.name ?? given.name;
+    try {
+      const file = handle ? await handle.getFile() : given;
+      const buffer = await file.arrayBuffer(), id = nextDoc++;
+      const { count } = await engine('open', { id, buffer }, [buffer]);
+      if (merging !== list || !$('merge-dialog').open) { engine('close', { id }); return; }
+      merging.push({ id, name, count, handle, own: true });
+      showMerge();
+    } catch (e) { failed.push(`${name}: ${e.message}`); }
+  }
+  if (failed.length) $('merge-status').textContent = failed.join('  ');
+}
+
+function showMerge() {
+  $('merge-list').replaceChildren(...merging.map((entry, i) => {
+    const row = $('merge-row').content.firstElementChild.cloneNode(true);
+    const [up, down, remove] = row.querySelectorAll('button');
+    row.querySelector('.name').textContent = row.querySelector('.name').title = entry.name;
+    row.querySelector('.count').textContent = entry.count === 1 ? '1 page' : `${entry.count.toLocaleString()} pages`;
+    up.disabled = i === 0;
+    down.disabled = i === merging.length - 1;
+    up.onclick = () => moveMerge(entry, i - 1, 0);
+    down.onclick = () => moveMerge(entry, i + 1, 1);
+    remove.onclick = () => {
+      merging.splice(i, 1);
+      if (entry.own) engine('close', { id: entry.id });
+      showMerge();
+      ($('merge-list').children[Math.min(i, merging.length - 1)]?.querySelectorAll('button')[2] ?? $('merge-add')).focus();
+    };
+    for (const [button, what] of [[up, 'up'], [down, 'down']]) button.ariaLabel = `Move ${entry.name} ${what}`;
+    remove.ariaLabel = `Remove ${entry.name}`;
+    row.classList.toggle('dragged', entry === dragged);
+    row.ondragstart = (e) => {
+      dragged = entry;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', entry.name);
+      row.classList.add('dragged');
+    };
+    return row;
+  }));
+  const pages = merging.reduce((sum, m) => sum + m.count, 0);
+  $('merge-total').textContent = merging.length ? `${merging.length === 1 ? '1 file' : `${merging.length} files`}, ${pages === 1 ? '1 page' : `${pages.toLocaleString()} pages`}` : 'Add the files you want to put together.';
+  $('merge-go').disabled = merging.length < 2;
+}
+
+function moveMerge(entry, to, button) {
+  merging.splice(merging.indexOf(entry), 1);
+  merging.splice(to, 0, entry);
+  showMerge();
+  const row = $('merge-list').children[to], buttons = row.querySelectorAll('button');
+  row.scrollIntoView({ block: 'nearest' });
+  if (button !== undefined) (buttons[button].disabled ? buttons[1 - button] : buttons[button]).focus();
+}
+
+// While a row is dragged, the others make room for it straight away.
+$('merge-list').ondragover = (e) => {
+  if (!dragged) return;
+  e.preventDefault();
+  const rows = [...$('merge-list').children], from = merging.indexOf(dragged);
+  let to = rows.findIndex((r) => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+  if (to < 0) to = rows.length;
+  if (to > from) to--;
+  if (to !== from) {
+    // Rows are moved, not rebuilt: the browser ends the drag if the dragged one disappears.
+    const row = rows[from];
+    merging.splice(from, 1);
+    merging.splice(to, 0, dragged);
+    if (to > from) rows[to].after(row); else rows[to].before(row);
+  }
+};
+$('merge-list').ondrop = (e) => { if (dragged) e.preventDefault(); };
+$('merge-list').ondragend = () => { dragged = null; showMerge(); };
+
+$('merge').onclick = openMerge;
+$('merge-add').onclick = () => pickFiles(addToMerge);
+$('merge-cancel').onclick = () => $('merge-dialog').close();
+$('merge-dialog').onclose = () => {
+  for (const m of merging) if (m.own) engine('close', { id: m.id });
+  merging = [];
+};
+$('merge-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const list = merging;
+  if (list.length < 2) return;
+  let target;
+  try { target = await chooseSave(`${baseName(list[0].name)} (merged).pdf`, [...docs, ...list]); }
+  catch (err) { $('merge-status').textContent = err.message; }
+  if (!target) return;
+  const contents = assemble(list.map(({ id, name }) => ({ id, name }))); // asked for before closing lets go of the files
+  $('merge-dialog').close();
+  notice(`Saving ${target.name}…`);
+  await save(target, contents);
+};
 
 // ---------- printing: the browser's own PDF printing keeps text and lines sharp ----------
 const PAPERS = { Letter: [612, 792], Legal: [612, 1008], Tabloid: [792, 1224], A4: [595.28, 841.89], A3: [841.89, 1190.55], A5: [419.53, 595.28] };
@@ -868,7 +1031,7 @@ function sendToPrinter(blob) {
 }
 
 // ---------- controls ----------
-$('open').onclick = $('open-empty').onclick = pickFiles;
+$('open').onclick = $('open-empty').onclick = () => pickFiles();
 $('print').onclick = printDoc;
 $('about').onclick = () => { $('about-dialog').showModal(); $('about-close').focus(); };
 $('about-close').onclick = () => $('about-dialog').close();
@@ -895,10 +1058,12 @@ addEventListener('keydown', (e) => {
     }
   }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[fopw]$/i.test(e.key)) e.preventDefault(); return; }
+  if (document.querySelector('dialog[open]')) { if (/^[efmopw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"]');
   let run = null;
-  if (key === 'o') run = pickFiles;
+  if (key === 'o') run = () => pickFiles();
+  else if (key === 'e') run = openExtract;
+  else if (key === 'm') run = openMerge;
   else if (key === 'f') run = openFind;
   else if (key === 'p') run = printDoc;
   else if (key === 'a' && active && !typing) run = selectAll;

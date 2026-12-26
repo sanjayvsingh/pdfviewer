@@ -93,3 +93,19 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #text-menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bar); color: var(--text); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
 #text-menu button { display: flex; justify-content: space-between; gap: 28px; width: 100%; padding: 6px 10px; }
 #text-menu kbd { font: inherit; color: var(--muted); }
+
+#extract-name { overflow-wrap: anywhere; color: var(--muted); }
+#extract-pages { width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: light-dark(#fff, #1f2023); }
+#extract-status, #merge-status { overflow-wrap: anywhere; }
+#merge-status:empty { display: none; }
+#merge-dialog { width: 480px; }
+#merge-list { margin: 0; padding: 0; list-style: none; max-height: min(320px, 50vh); overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; user-select: none; }
+#merge-list:empty { display: none; }
+#merge-list li { display: flex; align-items: center; gap: 4px; padding: 3px 6px 3px 10px; background: var(--bar); }
+#merge-list li + li { border-top: 1px solid var(--line); }
+#merge-list .dragged { opacity: .45; }
+#merge-list .grip { display: flex; color: var(--muted); cursor: grab; }
+#merge-list .name { flex: 1; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#merge-list .count { margin: 0 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+#merge-add { border-color: var(--line); margin-right: 8px; }
+#merge-total { color: var(--muted); }

@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows. It opens files in tabs, prints them, and stays out of the way.
+A small, fast PDF viewer for Windows. It opens files in tabs, prints them, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome. It has its own window, icon and Start menu entry, works without an internet connection, and never sends your files anywhere. There is no EXE to build or sign, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -16,8 +16,8 @@ PDF View runs as an installed web app in Chrome. It has its own window, icon and
 | Text search | Working |
 | Select and copy text | Working |
 | Print, at actual size or fitted to the page | Working |
-| Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
-| Merge several PDFs into one | Planned |
+| Extract pages (such as `1,3,6-8`) into a new PDF | Working |
+| Merge several PDFs into one | Working |
 | Password-protected files | Planned |
 | Fill in forms | Planned |
 | Page thumbnails | Planned |
@@ -54,6 +54,8 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 | `Ctrl+P` | Print |
 | `Ctrl+F` | Find text |
 | `Enter` / `Shift+Enter`, or `F3` / `Shift+F3` | Next / previous match |
+| `Ctrl+E` | Extract pages |
+| `Ctrl+M` | Merge files |
 | `Ctrl+C` | Copy the selected text |
 | `Ctrl+A` | Select all the text in the file |
 | `Ctrl+V` | Open PDF files copied in File Explorer |
@@ -99,6 +101,22 @@ While the eraser is on, **Print** prints the clean version. Light text on a dark
 
 Cleaned pages are 600 dpi images, so text in a clean copy can't be searched or selected. Cleaning takes about a second a page.
 
+### Extract pages
+
+Press `Ctrl+E` and type the pages you want, such as `1, 3, 6-8`. They are saved together as one new PDF.
+
+Pages keep the order you type them in: `8, 1-3` puts page 8 first, and `5-1` reverses them. `6-` runs to the last page.
+
+### Merge files
+
+Press `Ctrl+M`. The list starts with your open tabs. Add more with **Add files** or by dropping them on the window, drag them into order (or use the arrows), and save them as one PDF. Files added here don't open as tabs.
+
+Extracting and merging never change the original files, and text stays sharp and searchable. In the new file:
+
+- Filled-in form fields keep what they show, but can't be edited any more.
+- Bookmarks, and links that jump to another page, don't carry over. Web links do.
+- Pages you left out are really gone, not just hidden.
+
 ## Update
 
 After changing the code, or pulling a newer version:
@@ -134,11 +152,12 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `update.cmd` | Installs or updates the app |
 | `server.mjs` | Local server used by `update.cmd` |
 | `app/index.html`, `app/style.css` | The window |
-| `app/main.js` | Tabs, scrolling, zoom, selecting, printing |
+| `app/main.js` | Tabs, scrolling, zoom, selecting, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
 | `app/find-text.js` | Text matching for search |
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
+| `app/page-list.js` | Reads page lists such as `1,3,6-8` |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |

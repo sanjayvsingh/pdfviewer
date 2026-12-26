@@ -15,7 +15,7 @@
 <div id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-action" hidden></button> <button id="notice-close" aria-label="Dismiss">✕</button></div>
 <div id="tabs" role="tablist" aria-label="Open files" hidden></div>
 <!-- Icons: Font Awesome Free 7.3.1 "folder-open" (regular), "print", "magnifying-glass-minus", "magnifying-glass-plus",
-     "arrows-left-right-to-line", "expand", "eraser", "magnifying-glass",
+     "arrows-left-right-to-line", "expand", "eraser", "file-export", "layer-group", "grip-vertical", "magnifying-glass",
      "chevron-up", "chevron-down", "xmark" and "circle-info" (solid), CC BY 4.0, https://fontawesome.com/license/free -->
 <div id="toolbar">
   <button id="open" class="icon-btn" title="Open files (Ctrl+O)" aria-label="Open files"><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M97.5 400l50-160 379.4 0-50 160-379.4 0zm190.7 48L477 448c21 0 39.6-13.6 45.8-33.7l50-160c9.7-30.9-13.4-62.3-45.8-62.3l-379.4 0c-21 0-39.6 13.6-45.8 33.7L80.2 294.4 80.2 96c0-8.8 7.2-16 16-16l138.7 0c3.5 0 6.8 1.1 9.6 3.2L282.9 112c13.8 10.4 30.7 16 48 16l117.3 0c8.8 0 16 7.2 16 16l48 0c0-35.3-28.7-64-64-64L330.9 80c-6.9 0-13.7-2.2-19.2-6.4L273.3 44.8C262.2 36.5 248.8 32 234.9 32L96.2 32c-35.3 0-64 28.7-64 64l0 288c0 35.3 28.7 64 64 64l192 0z"/></svg></button>
@@ -28,6 +28,8 @@
   <button id="fit-page" class="icon-btn" title="Fit whole page" aria-label="Fit whole page" disabled><svg viewBox="0 0 448 512" width="14" height="16" fill="currentColor" aria-hidden="true"><path d="M32 32C14.3 32 0 46.3 0 64l0 96c0 17.7 14.3 32 32 32s32-14.3 32-32l0-64 64 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L32 32zM64 352c0-17.7-14.3-32-32-32S0 334.3 0 352l0 96c0 17.7 14.3 32 32 32l96 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-64 0 0-64zM320 32c-17.7 0-32 14.3-32 32s14.3 32 32 32l64 0 0 64c0 17.7 14.3 32 32 32s32-14.3 32-32l0-96c0-17.7-14.3-32-32-32l-96 0zM448 352c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 64-64 0c-17.7 0-32 14.3-32 32s14.3 32 32 32l96 0c17.7 0 32-14.3 32-32l0-96z"/></svg></button>
   <span class="gap"></span>
   <button id="clean" class="icon-btn" title="Remove background" aria-label="Remove background" aria-pressed="false" disabled><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M178.5 416l123 0 65.3-65.3-173.5-173.5-126.7 126.7 112 112zM224 480l-45.5 0c-17 0-33.3-6.7-45.3-18.7L17 345C6.1 334.1 0 319.4 0 304s6.1-30.1 17-41L263 17C273.9 6.1 288.6 0 304 0s30.1 6.1 41 17L527 199c10.9 10.9 17 25.6 17 41s-6.1 30.1-17 41l-135 135 120 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-288 0z"/></svg></button>
+  <button id="extract" class="icon-btn" title="Extract pages (Ctrl+E)" aria-label="Extract pages" disabled><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M96.5 0c-35.3 0-64 28.7-64 64l0 384c0 35.3 28.7 64 64 64l256 0c35.3 0 64-28.7 64-64l0-96 78.1 0-31 31c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l72-72c9.4-9.4 9.4-24.6 0-33.9l-72-72c-9.4-9.4-24.6-9.4-33.9 0s-9.4 24.6 0 33.9l31 31-78.1 0 0-133.5c0-17-6.7-33.3-18.7-45.3L291.2 18.7C279.2 6.7 263 0 246 0L96.5 0zM358 176l-93.5 0c-13.3 0-24-10.7-24-24L240.5 58.5 358 176zM224.5 328c0-13.3 10.7-24 24-24l104 0 0 48-104 0c-13.3 0-24-10.7-24-24z"/></svg></button>
+  <button id="merge" class="icon-btn" title="Merge files (Ctrl+M)" aria-label="Merge files"><svg viewBox="0 0 512 512" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M232.5 5.2c14.9-6.9 32.1-6.9 47 0l218.6 101c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 149.8C5.4 145.8 0 137.3 0 128s5.4-17.9 13.9-21.8L232.5 5.2zM48.1 218.4l164.3 75.9c27.7 12.8 59.6 12.8 87.3 0l164.3-75.9 34.1 15.8c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 277.8C5.4 273.8 0 265.3 0 256s5.4-17.9 13.9-21.8l34.1-15.8zM13.9 362.2l34.1-15.8 164.3 75.9c27.7 12.8 59.6 12.8 87.3 0l164.3-75.9 34.1 15.8c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 405.8C5.4 401.8 0 393.3 0 384s5.4-17.9 13.9-21.8z"/></svg></button>
   <span class="gap"></span>
   <label>Page <input id="page" type="text" inputmode="numeric" size="4" disabled></label><span id="page-count"></span>
   <span class="gap"></span>
@@ -76,6 +78,29 @@
     <div class="actions"><button type="button" id="print-cancel">Cancel</button><button id="print-go" class="primary">Continue</button></div>
   </form>
 </dialog>
+
+<dialog id="extract-dialog" aria-labelledby="extract-title">
+  <form id="extract-form">
+    <h1 id="extract-title">Extract pages</h1>
+    <p id="extract-name"></p>
+    <p><label>Pages <input id="extract-pages" type="text" autocomplete="off" spellcheck="false" aria-describedby="extract-help extract-status"></label>
+      <small id="extract-help">For example 1, 3, 6-8. Pages are saved in the order you type them.</small></p>
+    <p id="extract-clean" hidden>Pages are saved with their backgrounds. To remove them, use Save clean copy first and extract from that.</p>
+    <p id="extract-status" role="status"></p>
+    <div class="actions"><button type="button" id="extract-cancel">Cancel</button><button id="extract-go" class="primary">Save…</button></div>
+  </form>
+</dialog>
+
+<dialog id="merge-dialog" aria-labelledby="merge-title">
+  <form id="merge-form">
+    <h1 id="merge-title">Merge files</h1>
+    <ol id="merge-list"></ol>
+    <p><button type="button" id="merge-add">Add files…</button> <span id="merge-total"></span></p>
+    <p id="merge-status" role="status"></p>
+    <div class="actions"><button type="button" id="merge-cancel">Cancel</button><button id="merge-go" class="primary">Save…</button></div>
+  </form>
+</dialog>
+<template id="merge-row"><li draggable="true"><span class="grip"><svg viewBox="0 0 320 512" width="9" height="14" fill="currentColor" aria-hidden="true"><path d="M128 40c0-22.1-17.9-40-40-40L40 0C17.9 0 0 17.9 0 40L0 88c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zm0 192c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zM0 424l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40zM320 40c0-22.1-17.9-40-40-40L232 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48zM192 232l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40zM320 424c0-22.1-17.9-40-40-40l-48 0c-22.1 0-40 17.9-40 40l0 48c0 22.1 17.9 40 40 40l48 0c22.1 0 40-17.9 40-40l0-48z"/></svg></span><span class="name"></span><span class="count"></span><button type="button" class="icon-btn" title="Move up"><svg viewBox="0 0 448 512" width="10" height="12" fill="currentColor" aria-hidden="true"><path d="M201.4 105.4c12.5-12.5 32.8-12.5 45.3 0l192 192c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L224 173.3 54.6 342.6c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3l192-192z"/></svg></button><button type="button" class="icon-btn" title="Move down"><svg viewBox="0 0 448 512" width="10" height="12" fill="currentColor" aria-hidden="true"><path d="M201.4 406.6c12.5 12.5 32.8 12.5 45.3 0l192-192c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 338.7 54.6 169.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l192 192z"/></svg></button><button type="button" class="icon-btn" title="Remove from the list"><svg viewBox="0 0 384 512" width="9" height="12" fill="currentColor" aria-hidden="true"><path d="M55.1 73.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L147.2 256 9.9 393.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192.5 301.3 329.9 438.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.8 256 375.1 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192.5 210.7 55.1 73.4z"/></svg></button></li></template>
 
 <dialog id="about-dialog" aria-labelledby="about-title">
   <img src="/icons/pdf-128.png" width="64" height="64" alt="">
