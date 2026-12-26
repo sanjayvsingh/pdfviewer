@@ -12,12 +12,13 @@ PDF View runs as an installed web app in Chrome. It has its own window, icon and
 |---|---|
 | Open several files as tabs | Working |
 | Zoom, fit width, fit page, go to page | Working |
+| Remove page backgrounds for laser printing | Working |
 | Print, at actual size or fitted to the page | Working |
-| Page thumbnails and text search | Planned |
+| Text search | Planned |
 | Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
 | Merge several PDFs into one | Planned |
-| Remove page backgrounds for laser printing | Planned |
 | Password-protected files | Planned |
+| Page thumbnails | Planned |
 
 Editing, annotations, form filling, signatures and OCR are deliberately left out.
 
@@ -43,7 +44,7 @@ PDF View is now in the Start menu. Edge is built on the same engine and may work
 
 ## Use
 
-Open files by double-clicking them in File Explorer, dropping them on the window, or clicking **Open**. A file you open while PDF View is running is added as a tab in the same window.
+Files open with the whole page fitted to the window. Open them by double-clicking them in File Explorer, dropping them on the window, or clicking **Open**. A file you open while PDF View is running is added as a tab in the same window.
 
 | Shortcut | Action |
 |---|---|
@@ -54,12 +55,29 @@ Open files by double-clicking them in File Explorer, dropping them on the window
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
 | `Ctrl+0` | Fit width |
 
+### Print
+
 **Print** first asks how to place pages on the paper:
 
 - **Centre on page** (the default) prints at actual size in the middle of the sheet. You get a warning if any page is larger than the paper and would be cut off.
 - **Fit to page** shrinks or enlarges each page to fill the sheet, inside the 4.3 mm edge that most laser printers can't reach.
 
-Chrome's own print dialog follows, with the printer, page ranges and two-sided printing. Pick the same paper size there, and leave its **Scale** setting on **Default**. Text and lines stay sharp, because pages are never turned into pictures.
+Chrome's own print dialog follows, with the printer, page ranges and two-sided printing. Pick the same paper size there, and leave its **Scale** setting on **Default**. Text and lines stay sharp, because pages are never turned into pictures (unless you remove the background, below).
+
+### Remove background
+
+Click the eraser to turn tinted paper, colored panels and dark slides into black text on white, which saves toner and prints sharply on a laser printer. The page on screen shows the result.
+
+![A report with its tinted page and colored panels removed](docs/remove-background.png)
+
+- **Keep: Text only** makes everything pure black and white. **Text and photos** also keeps pictures, in gray.
+- **Strength** decides how much counts as background. Move it right if traces remain, or left if faint text disappears.
+- **Show original** switches the view back for comparison. Printing and saving still use the clean version.
+- **Save clean copy** writes a new PDF. The original is never changed.
+
+While the eraser is on, **Print** prints the clean version. Light text on a dark background is turned black automatically.
+
+Cleaned pages are 600 dpi images, so text in a clean copy can't be searched or selected. Cleaning takes about a second a page.
 
 ## Update
 
@@ -88,6 +106,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 
 - **Offline:** `update.cmd` starts a small local server. A service worker copies the whole app into Chrome, and the server stops. From then on the app loads from that copy.
 - **Responsive:** PDFium runs in a background thread, so a slow page doesn't freeze the window.
+- **Removing backgrounds:** in a digital PDF, each page is drawn with and without its text, and the difference is the text. For the rest, and for scans, the most common shade around each spot is taken as the background, and only what stands out from it is kept.
 - **Light on memory:** only the pages near the visible area are drawn. The file itself is held in memory while its tab is open.
 
 | Path | Purpose |
@@ -97,6 +116,8 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/index.html`, `app/style.css` | The window |
 | `app/main.js` | Tabs, scrolling, zoom, printing |
 | `app/engine.js` | Background thread that runs PDFium |
+| `app/clean.js` | Finds text and photos, and removes the rest |
+| `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
 | `app/icons/` | App icon: `icon.svg` is the original, the PNGs are made from it |

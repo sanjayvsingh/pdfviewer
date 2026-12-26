@@ -66,3 +66,14 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #about-build { color: var(--muted); font-size: 12px; }
 #about-dialog .actions { justify-content: center; }
 #about-dialog a { color: var(--accent); }
+
+.icon-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.icon-btn[aria-pressed="true"]:hover:enabled { background: var(--accent); }
+#clean-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#clean-bar label { display: inline-flex; align-items: center; gap: 6px; }
+#clean-bar select { font: inherit; padding: 3px 4px; }
+#clean-strength { width: 120px; accent-color: var(--accent); }
+#clean-bar .gap { flex: 1; }
+#clean-save, #clean-cancel { border-color: var(--line); }
+#clean-progress { color: var(--muted); font-variant-numeric: tabular-nums; }
+#clean-progress:empty { display: none; }

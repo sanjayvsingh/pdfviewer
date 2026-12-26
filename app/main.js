@@ -1,3 +1,5 @@
+import { writePdf } from './pdf-writer.js';
+
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 const GAP = 12;
@@ -71,7 +73,7 @@ async function openOne({ file, handle }, startedAt) {
   scroller.append(sheet);
   const doc = {
     id, name: file.name, file, handle, count, sizes, scroller, sheet,
-    fit: 'auto', zoom: 1, tops: new Float64Array(count), mounted: new Map(),
+    fit: 'page', zoom: 1, clean: null, tops: new Float64Array(count), mounted: new Map(),
     scrollTop: 0, scrollLeft: 0, startedAt, timing: '',
   };
   scroller.addEventListener('scroll', () => { if (doc === active) refresh(); }, { passive: true });
@@ -153,10 +155,11 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'page']) $(id).disabled = !doc;
+  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
+  showCleanBar();
   if (!doc) { $('page').value = ''; return; }
   layout(doc);
   doc.scroller.scrollTop = doc.scrollTop;
@@ -199,7 +202,6 @@ function layout(d) {
     for (let i = 0; i < d.count; i++) widest = Math.max(widest, d.sizes[i * 2]);
     const cur = pageAt(d, d.scroller.scrollTop + GAP + 1);
     let zoom = boxW / (widest * PX_PER_PT);
-    if (d.fit === 'auto') zoom = Math.min(zoom, 1.25);
     if (d.fit === 'page') zoom = Math.min(boxW / (d.sizes[cur * 2] * PX_PER_PT), boxH / (d.sizes[cur * 2 + 1] * PX_PER_PT));
     d.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
   }
@@ -258,7 +260,9 @@ function target(d, i) {
   let h = Math.max(1, Math.round(snap(pageH(d, i)) * devicePixelRatio));
   const over = Math.sqrt((w * h) / MAX_PIXELS);
   if (over > 1) { w = Math.max(1, Math.floor(w / over)); h = Math.max(1, Math.floor(h / over)); }
-  return { w, h, key: `${w}x${h}` };
+  const options = d.clean && !d.clean.showOriginal ? { mode: d.clean.mode, strength: d.clean.strength } : null;
+  const key = `${w}x${h}${options ? `:${options.mode}:${options.strength}` : ''}`;
+  return { w, h, options, key };
 }
 
 async function pump() {
@@ -279,7 +283,12 @@ async function pump() {
       const p = d.mounted.get(best);
       const t = target(d, best);
       let bitmap;
-      try { bitmap = await engine('render', { id: d.id, index: best, width: t.w, height: t.h }); }
+      try {
+        const args = { id: d.id, index: best, width: t.w, height: t.h };
+        bitmap = t.options
+          ? await engine('cleanPreview', { ...args, dpi: (t.w / d.sizes[best * 2]) * 72, options: t.options })
+          : await engine('render', args);
+      }
       catch (e) { p.failed = true; if (docs.includes(d)) notice(`${d.name}: ${e.message}`); continue; }
       if (!bitmap) continue;
       if (d.mounted.get(best) !== p) { bitmap.close(); continue; }
@@ -343,9 +352,100 @@ function goToPage(n) {
   refresh();
 }
 
+// ---------- removing backgrounds: the preview is the page itself, redrawn clean ----------
+let exporting = null;
+
+function showCleanBar() {
+  const c = active?.clean;
+  $('clean').ariaPressed = String(!!c);
+  $('clean-bar').hidden = !c;
+  if (!c) return;
+  $('clean-mode').value = c.mode;
+  $('clean-strength').value = c.strength;
+  $('clean-original').checked = c.showOriginal;
+}
+
+function toggleClean() {
+  if (!active) return;
+  active.clean = active.clean ? null : { mode: 'text', strength: 40, showOriginal: false };
+  showCleanBar();
+  refresh();
+}
+
+function changeClean() {
+  if (!active?.clean) return;
+  active.clean = { mode: $('clean-mode').value, strength: +$('clean-strength').value, showOriginal: $('clean-original').checked };
+  refresh();
+}
+
+// Cleans every page at print resolution. Returns null if cancelled.
+async function makeCleanCopy(doc, job, onProgress) {
+  const { mode, strength } = doc.clean;
+  const pages = [];
+  for (let i = 0; i < doc.count; i++) {
+    onProgress(i + 1, doc.count);
+    const page = await engine('cleanForPrint', {
+      id: doc.id, index: i, width: doc.sizes[i * 2], height: doc.sizes[i * 2 + 1], options: { mode, strength },
+    });
+    if (job.cancelled) return null;
+    if (!page) throw new Error('the file was closed.');
+    pages.push(page);
+  }
+  return writePdf(pages);
+}
+
+async function saveCleanCopy() {
+  const doc = active;
+  if (!doc?.clean || exporting) return;
+  let target;
+  try {
+    target = await showSaveFilePicker({
+      id: 'pdfs', suggestedName: `${doc.name.replace(/\.pdf$/i, '')} (clean).pdf`,
+      types: [{ description: 'PDF files', accept: { 'application/pdf': ['.pdf'] } }],
+    });
+  } catch (e) {
+    if (e.name !== 'AbortError') notice(e.message);
+    return;
+  }
+  for (const d of docs) {
+    if (d.handle && await d.handle.isSameEntry(target)) {
+      notice(`${target.name} is open in PDF View. Save the clean copy under a different name.`);
+      return;
+    }
+  }
+  const job = exporting = { cancelled: false };
+  $('clean-save').disabled = true;
+  $('clean-cancel').hidden = false;
+  let saved = false;
+  try {
+    const blob = await makeCleanCopy(doc, job, (n, of) => { $('clean-progress').textContent = `Cleaning page ${n} of ${of}`; });
+    if (blob) {
+      const out = await target.createWritable();
+      await out.write(blob);
+      await out.close();
+      saved = true;
+      notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
+    }
+  } catch (e) {
+    notice(`Could not save the clean copy: ${e.message}`);
+  } finally {
+    // Choosing a new name creates an empty file; don't leave it behind.
+    if (!saved && (await target.getFile().catch(() => null))?.size === 0) await target.remove?.().catch(() => {});
+    exporting = null;
+    $('clean-save').disabled = false;
+    $('clean-cancel').hidden = true;
+    $('clean-progress').textContent = '';
+  }
+}
+
+$('clean').onclick = toggleClean;
+$('clean-mode').onchange = $('clean-strength').onchange = $('clean-original').onchange = changeClean;
+$('clean-save').onclick = saveCleanCopy;
+$('clean-cancel').onclick = () => { if (exporting) exporting.cancelled = true; };
+
 // ---------- printing: the browser's own PDF printing keeps text and lines sharp ----------
 const PAPERS = { Letter: [612, 792], Legal: [612, 1008], Tabloid: [792, 1224], A4: [595.28, 841.89], A3: [841.89, 1190.55], A5: [419.53, 595.28] };
-let printFrame = null, printUrl = null, printing = null;
+let printFrame = null, printUrl = null, printing = null, printJob = null;
 
 for (const name of Object.keys(PAPERS)) $('paper').add(new Option(name));
 $('paper').value = localStorage.getItem('paper') ?? (/-(US|CA|MX)$/i.test(navigator.language) ? 'Letter' : 'A4');
@@ -361,6 +461,7 @@ function printDoc() {
   $('print-form').elements.placement.value = 'centre';
   $('print-go').disabled = false;
   $('print-go').textContent = 'Continue';
+  $('print-clean').hidden = !printing.clean;
   checkPaper();
   $('print-dialog').showModal();
   $('print-go').focus();
@@ -381,6 +482,7 @@ function checkPaper() {
 }
 $('print-form').onchange = checkPaper;
 $('print-cancel').onclick = () => $('print-dialog').close();
+$('print-dialog').onclose = () => { if (printJob) printJob.cancelled = true; };
 
 $('print-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -390,14 +492,19 @@ $('print-form').onsubmit = async (e) => {
   localStorage.setItem('paper', paper);
   $('print-go').disabled = true;
   $('print-go').textContent = 'Preparing…';
+  const job = printJob = { cancelled: false };
   try {
-    const file = doc.handle ? await doc.handle.getFile() : doc.file;
+    const file = doc.clean
+      ? await makeCleanCopy(doc, job, (n, of) => { $('print-go').textContent = `Page ${n} of ${of}…`; })
+      : doc.handle ? await doc.handle.getFile() : doc.file;
+    if (job.cancelled) return;
     const buffer = await file.arrayBuffer();
     const copy = await engine('layout', { buffer, paper: PAPERS[paper], mode }, [buffer]);
-    if (!$('print-dialog').open) return; // cancelled meanwhile
+    if (job.cancelled) return;
     $('print-dialog').close();
     sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));
   } catch (err) {
+    if (job.cancelled) return;
     $('print-dialog').close();
     notice(`Could not print: ${err.message}`);
   }

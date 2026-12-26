@@ -1,7 +1,12 @@
 // Runs PDFium in a background thread so the window never freezes.
 import { init } from './vendor/pdfium/index.browser.js';
+import { clean } from './clean.js';
 
-const FORMAT_BGRA = 4;
+const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
+const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
+const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
+const PRINT_DPI = 600, PHOTO_DPI = 200;
+const MAX_CLEAN_PIXELS = 60e6; // posters are cleaned at a lower resolution
 const PRINTER_MARGIN = 12.25; // points (4.3 mm): most lasers can't print closer to the edge than this
 const RENDER_FLAGS = 0x01 | 0x10; // annotations | RGBA byte order
 const ERRORS = {
@@ -15,6 +20,81 @@ const docs = new Map();
 const ready = init({
   locateFile: () => new URL('./vendor/pdfium/pdfium.wasm', import.meta.url).href,
 }).then((m) => { m.PDFiumExt_Init(); return m; });
+
+function drawGray(m, d, page, W, H) {
+  const bitmap = m.FPDFBitmap_CreateEx(W, H, FORMAT_GRAY, 0, 0);
+  if (!bitmap) throw new Error('Not enough memory to clean this page.');
+  try {
+    m.FPDFBitmap_FillRect(bitmap, 0, 0, W, H, 0xffffffff);
+    m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, W, H, 0, GRAY_FLAGS);
+    if (d.form) m.FPDF_FFLDraw(d.form, bitmap, page, 0, 0, W, H, 0, GRAY_FLAGS);
+    const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0, stride = m.FPDFBitmap_GetStride(bitmap);
+    if (stride === W) return m.pdfium.HEAPU8.slice(start, start + W * H);
+    const out = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) out.set(m.pdfium.HEAPU8.subarray(start + y * stride, start + y * stride + W), y * W);
+    return out;
+  } finally { m.FPDFBitmap_Destroy(bitmap); }
+}
+
+// Makes a page's text invisible in this loaded copy only, and finds its images.
+function hideText(m, page, W, H) {
+  const heap = m.pdfium.wasmExports, mem = heap.malloc(24);
+  const f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  const images = [];
+  let hidden = 0;
+  const visit = (obj, chain) => {
+    const type = m.FPDFPageObj_GetType(obj);
+    if (type === OBJ_TEXT) {
+      const mode = m.FPDFTextObj_GetTextRenderMode(obj);
+      if (mode !== TEXT_INVISIBLE && mode !== TEXT_CLIP && m.FPDFTextObj_SetTextRenderMode(obj, TEXT_INVISIBLE)) hidden++;
+    } else if (type === OBJ_IMAGE && m.FPDFPageObj_GetBounds(obj, mem, mem + 4, mem + 8, mem + 12)) {
+      const [l, b, r, t] = [f(0), f(1), f(2), f(3)];
+      const corners = [[l, b], [r, b], [l, t], [r, t]].map((c) => {
+        const [x, y] = chain.reduceRight(([px, py], [A, B, C, D, E, F]) => [A * px + C * py + E, B * px + D * py + F], c);
+        m.FPDF_PageToDevice(page, 0, 0, W, H, 0, x, y, mem, mem + 4);
+        return [m.pdfium.getValue(mem, 'i32'), m.pdfium.getValue(mem + 4, 'i32')];
+      });
+      const xs = corners.map((c) => c[0]), ys = corners.map((c) => c[1]);
+      const rect = { x0: Math.max(0, Math.min(...xs)), y0: Math.max(0, Math.min(...ys)), x1: Math.min(W, Math.max(...xs)), y1: Math.min(H, Math.max(...ys)) };
+      if (rect.x1 > rect.x0 && rect.y1 > rect.y0) images.push(rect);
+    } else if (type === OBJ_FORM && chain.length < 8) {
+      const matrix = m.FPDFPageObj_GetMatrix(obj, mem) ? [0, 1, 2, 3, 4, 5].map(f) : [1, 0, 0, 1, 0, 0];
+      for (let i = 0, n = m.FPDFFormObj_CountObjects(obj); i < n; i++) visit(m.FPDFFormObj_GetObject(obj, i), [...chain, matrix]);
+    }
+  };
+  for (let i = 0, n = m.FPDFPage_CountObjects(page); i < n; i++) visit(m.FPDFPage_GetObject(page, i), []);
+  heap.free(mem);
+  return { hidden, images };
+}
+
+function cleanPage(m, d, index, W, H, dpi, { mode, strength }) {
+  const page = m.FPDF_LoadPage(d.doc, index);
+  if (!page) throw new Error(`Page ${index + 1} is damaged and can't be cleaned.`);
+  try {
+    if (d.form) m.FORM_OnAfterLoadPage(page, d.form);
+    const gray = drawGray(m, d, page, W, H);
+    const { hidden, images } = hideText(m, page, W, H);
+    const rest = hidden ? drawGray(m, d, page, W, H) : null;
+    return { gray, ...clean({ page: gray, rest, images, W, H, dpi, mode, strength }) };
+  } finally {
+    if (d.form) m.FORM_OnBeforeClosePage(page, d.form);
+    m.FPDF_ClosePage(page);
+  }
+}
+
+// Averages k x k blocks of an area into an RGBA image.
+function shrink(k, w, h, at) {
+  const rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let j = 0; j < k; j++) for (let i = 0; i < k; i++) sum += at(x * k + i, y * k + j);
+      const q = (y * w + x) * 4;
+      rgba[q] = rgba[q + 1] = rgba[q + 2] = sum / (k * k);
+    }
+  }
+  return new ImageData(rgba, w, h);
+}
 
 const handlers = {
   open(m, { id, buffer }) {
@@ -133,6 +213,55 @@ const handlers = {
       heap.free(box);
       heap.free(ptr);
     }
+  },
+
+  // The cleaned page as it will look, for the screen. dpi is the screen image's resolution.
+  async cleanPreview(m, { id, index, width, height, dpi, options }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const k = dpi >= 300 ? 1 : Math.min(4, Math.max(2, Math.ceil(250 / dpi)));
+    const W = width * k, H = height * k;
+    const { gray, ink, photos } = cleanPage(m, d, index, W, H, dpi * k, options);
+    const look = ink.map((v) => (v ? 0 : 255));
+    for (const r of photos) for (let y = r.y0; y < r.y1; y++) look.set(gray.subarray(y * W + r.x0, y * W + r.x1), y * W + r.x0);
+    const result = await createImageBitmap(shrink(k, width, height, (x, y) => look[y * W + x]));
+    return { result, transfer: [result] };
+  },
+
+  // The cleaned page at print resolution, ready for pdf-writer.js. Sizes are in points.
+  async cleanForPrint(m, { id, index, width, height, options }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const dpi = Math.min(PRINT_DPI, Math.sqrt(MAX_CLEAN_PIXELS / ((width / 72) * (height / 72))));
+    const px = dpi / 72, W = Math.max(1, Math.round(width * px)), H = Math.max(1, Math.round(height * px));
+    const { gray, ink, photos } = cleanPage(m, d, index, W, H, dpi, options);
+
+    // One bit per pixel, 0 = black. Each row is stored as its difference from the
+    // one above (PNG "Up"), which compresses much better.
+    const stride = Math.ceil(W / 8), packed = new Uint8Array((stride + 1) * H);
+    let above = new Uint8Array(stride), row = new Uint8Array(stride);
+    for (let y = 0; y < H; y++) {
+      row.fill(255);
+      for (let x = 0, p = y * W; x < W; x++, p++) if (ink[p]) row[x >> 3] &= ~(128 >> (x & 7));
+      const at = y * (stride + 1);
+      packed[at] = 2;
+      for (let i = 0; i < stride; i++) packed[at + 1 + i] = row[i] - above[i];
+      [above, row] = [row, above];
+    }
+    const zipped = new Response(new Blob([packed]).stream().pipeThrough(new CompressionStream('deflate')));
+    const mask = { data: new Uint8Array(await zipped.arrayBuffer()), w: W, h: H };
+
+    const k = Math.max(1, Math.round(dpi / PHOTO_DPI));
+    const pictures = [];
+    for (const r of photos) {
+      const w = Math.floor((r.x1 - r.x0) / k), h = Math.floor((r.y1 - r.y0) / k);
+      if (!w || !h) continue;
+      const canvas = new OffscreenCanvas(w, h);
+      canvas.getContext('2d').putImageData(shrink(k, w, h, (x, y) => gray[(r.y0 + y) * W + r.x0 + x]), 0, 0);
+      const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
+      pictures.push({ x: r.x0 / px, y: r.y0 / px, width: (w * k) / px, height: (h * k) / px, w, h, data: new Uint8Array(await jpeg.arrayBuffer()) });
+    }
+    return { result: { width, height, mask, photos: pictures }, transfer: [mask.data.buffer, ...pictures.map((p) => p.data.buffer)] };
   },
 
   close(m, { id }) {
