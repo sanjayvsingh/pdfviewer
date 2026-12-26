@@ -72,7 +72,10 @@ async function openOne({ file, handle }, startedAt) {
   }
   const buffer = await file.arrayBuffer();
   const id = nextDoc++;
-  const { count, sizes } = await engine('open', { id, buffer }, [buffer]);
+  const opened = await openInEngine(file.name, id, buffer);
+  if (!opened) return; // no password given
+  const { count, sizes, mayPrint, hasPassword } = opened;
+  startedAt = Math.max(startedAt, lastAsked); // don't count typing a password, for this file or one before it
 
   const scroller = document.createElement('div');
   scroller.className = 'scroller';
@@ -81,7 +84,7 @@ async function openOne({ file, handle }, startedAt) {
   sheet.className = 'sheet';
   scroller.append(sheet);
   const doc = {
-    id, name: file.name, file, handle, count, sizes, scroller, sheet,
+    id, name: file.name, file, handle, count, sizes, mayPrint, hasPassword, scroller, sheet,
     fit: 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
   };
@@ -98,6 +101,81 @@ async function openOne({ file, handle }, startedAt) {
   view.append(scroller);
   activate(doc);
 }
+
+// Opens a file in the engine, asking for its password if it needs one. Returns null if none
+// is given, or if the file is no longer `wanted` by the time it's this file's turn to ask.
+async function openInEngine(name, id, buffer, wanted = () => true) {
+  const opened = await engine('open', { id, buffer }, [buffer]);
+  if (!opened.locked) return opened;
+  return inTurn(() => unlock(name, id, opened.locked, wanted));
+}
+
+// There is one password window, so files that need it wait for each other.
+let asking = Promise.resolve(), lastAsked = 0;
+function inTurn(run) {
+  const turn = asking.then(run);
+  asking = turn.catch(() => {});
+  return turn;
+}
+
+// Passwords that worked are tried on later files, because statements from one place often
+// share theirs. They are only kept in memory, until the window is closed.
+const passwords = new Set();
+async function unlock(name, id, buffer, wanted) {
+  const attempt = async (password) => {
+    const opened = await engine('open', { id, buffer, password }, [buffer]);
+    buffer = opened.locked;
+    if (buffer) return null;
+    passwords.add(password);
+    return opened;
+  };
+  for (const password of passwords) {
+    const opened = await attempt(password);
+    if (opened) return opened;
+  }
+  return wanted() ? askPassword(`${name} is protected with a password.`, attempt, () => engine('close', { id })) : null;
+}
+
+// Asks until `attempt` returns something, and returns that, or null if cancelled. If it
+// works after all once cancelled, `undo` is called.
+function askPassword(text, attempt, undo) {
+  const dialog = $('password-dialog'), input = $('password-text'), status = $('password-status'), go = $('password-go');
+  let opened = null, error = null, closed = false;
+  $('password-name').textContent = text;
+  input.value = status.textContent = '';
+  $('password-show').checked = false;
+  $('password-show').onchange();
+  go.disabled = false;
+  $('password-form').onsubmit = async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    const result = await attempt(input.value).catch((err) => { error = err; return null; });
+    if (closed) { // cancelled in the meantime
+      if (result) undo();
+      return;
+    }
+    go.disabled = false;
+    if (result || error) {
+      opened = result;
+      dialog.close();
+      return;
+    }
+    status.textContent = "That password didn't work. Try again.";
+    input.select();
+  };
+  dialog.showModal();
+  input.focus();
+  return new Promise((resolve, reject) => {
+    dialog.onclose = () => {
+      closed = true;
+      lastAsked = performance.now();
+      input.value = '';
+      if (error) reject(error); else resolve(opened);
+    };
+  });
+}
+$('password-show').onchange = () => $('password-text').classList.toggle('shown', $('password-show').checked);
+$('password-cancel').onclick = () => $('password-dialog').close();
 
 // Firefox and Safari can't install the app or give it file handles, but opening, reading and
 // saving copies work there too.
@@ -197,7 +275,7 @@ async function chooseSave(suggestedName, inUse) {
     if (!(await target.getFile()).size) {
       try {
         older = !!d.newer && !d.newer.bytes;
-        await write(target, new Blob([d.newer?.bytes ?? await engine('bytes', { id: d.id })]));
+        await write(target, new Blob([d.newer?.bytes ?? (await engine('bytes', { id: d.id })).buffer]));
       } catch (e) {
         throw new Error(`${target.name} is open here, and Chrome emptied it when you chose it. Putting it back failed (${e.message}). Don't close anything: choose the same file again to retry.`);
       }
@@ -232,7 +310,7 @@ function download(name, blob) {
 // Makes a new file, then asks where to put it, in that order: until it is ready, nothing
 // on the disk is touched, so cancelling or failing is harmless. A job is something that can
 // be cancelled until the place is chosen. Returns whether the file was saved.
-async function saveNew({ name, inUse, job, button, make }) {
+async function saveNew({ name, inUse, job, button, make, note = '' }) {
   const label = button.textContent;
   button.disabled = true;
   try {
@@ -240,7 +318,7 @@ async function saveNew({ name, inUse, job, button, make }) {
     if (!blob || job.cancelled) return false;
     if (!window.showSaveFilePicker) {
       download(name, blob);
-      notice(`${name} is in your browser's downloads.`);
+      notice(`${name} is in your browser's downloads${note}.`);
       return true;
     }
     await keepNewer(inUse);
@@ -265,7 +343,7 @@ async function saveNew({ name, inUse, job, button, make }) {
       if (!(await target.getFile().catch(() => null))?.size) await target.remove?.().catch(() => {});
       throw e;
     }
-    notice(`Saved ${target.name}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
+    notice(`Saved ${target.name}${note}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
     return true;
   } finally {
     button.textContent = label;
@@ -292,9 +370,9 @@ async function build(parts, job) {
   const cancelled = new Promise((resolve) => { job.stop = () => resolve(null); });
   const work = async () => {
     for (const { id, name, pages } of parts) {
-      const buffer = await engine('bytes', { id });
-      if (!buffer) throw new Error(`${name} was closed.`);
-      await call('append', { buffer, name, pages }, [buffer]);
+      const file = await engine('bytes', { id });
+      if (!file) throw new Error(`${name} was closed.`);
+      await call('append', { ...file, name, pages }, [file.buffer]);
     }
     return call('finish');
   };
@@ -972,7 +1050,7 @@ async function saveCleanCopy() {
   $('clean-cancel').hidden = false;
   try {
     await saveNew({
-      name, inUse: docs, job, button: $('clean-save'),
+      name, inUse: docs, job, button: $('clean-save'), note: doc.hasPassword ? ', which opens without a password' : '',
       make: async () => {
         // Kept with the tab, so cancelling the save window doesn't mean cleaning it all again.
         if (doc.cleaned?.key !== key) {
@@ -1003,6 +1081,7 @@ function openExtract() {
   $('extract-name').textContent = `From ${extracting.name}, ${extracting.count === 1 ? '1 page' : `${extracting.count.toLocaleString()} pages`}`;
   $('extract-pages').value = visiblePage() + 1;
   $('extract-clean').hidden = !extracting.clean;
+  $('extract-password').hidden = !extracting.hasPassword;
   checkExtract();
   $('extract-dialog').showModal();
   $('extract-pages').select();
@@ -1026,7 +1105,7 @@ $('extract-form').onsubmit = (e) => {
 };
 
 // ---------- merging files ----------
-// files are { id, name, count, file, handle, own }. The engine holds `own` files only for
+// files are { id, name, count, hasPassword, file, handle, own }. The engine holds `own` files only for
 // this window. loading counts files that are still being added.
 let merging = { files: [], loading: 0 }, dragged = null;
 // PDFium has 2 GB to work in. Measured: past this many bytes, counting the largest file
@@ -1035,7 +1114,7 @@ const MAX_MERGE = 2.15e9;
 
 function openMerge() {
   if (building) return;
-  const files = docs.filter((d) => d.count).map(({ id, name, count, file, handle }) => ({ id, name, count, file, handle, own: false }));
+  const files = docs.filter((d) => d.count).map(({ id, name, count, hasPassword, file, handle }) => ({ id, name, count, hasPassword, file, handle, own: false }));
   merging = { files, loading: 0 };
   $('merge-status').textContent = '';
   showMerge();
@@ -1055,9 +1134,9 @@ async function addToMerge(items) {
       const file = handle ? await handle.getFile() : given;
       const buffer = await file.arrayBuffer(), id = nextDoc++;
       if (merging !== list) return; // the window was closed
-      const { count } = await engine('open', { id, buffer }, [buffer]);
-      if (merging !== list) { engine('close', { id }); return; }
-      list.files.push({ id, name, count, file, handle, own: true });
+      const opened = await openInEngine(name, id, buffer, () => merging === list);
+      if (merging !== list) { if (opened) engine('close', { id }); return; }
+      if (opened) list.files.push({ id, name, count: opened.count, hasPassword: opened.hasPassword, file, handle, own: true });
     } catch (e) { failed.push(`${name}: ${e.message}`); }
     if (merging !== list) return;
     list.loading--;
@@ -1073,6 +1152,7 @@ function showMerge() {
     : !files.length ? 'Add the files you want to put together.'
       : `${files.length === 1 ? '1 file' : `${files.length} files`}, ${pages === 1 ? '1 page' : `${pages.toLocaleString()} pages`}`;
   $('merge-size').hidden = !tooBig;
+  $('merge-password').hidden = !files.some((f) => f.hasPassword);
   $('merge-go').disabled = files.length < 2 || loading > 0 || tooBig || !!building;
   if (dragged) return; // rebuilding the rows would end the drag; it is done when the drag ends
   $('merge-list').replaceChildren(...files.map((entry, i) => {
@@ -1160,6 +1240,11 @@ function printDoc() {
     notice('Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
     return;
   }
+  if (!active.mayPrint) {
+    const doc = active;
+    notice(`${doc.name} doesn't allow printing. Its author turned that off.`, { label: "Enter the author's password", run: () => allowPrinting(doc) });
+    return;
+  }
   printing = active;
   $('print-form').elements.placement.value = 'centre';
   $('print-go').disabled = false;
@@ -1168,6 +1253,23 @@ function printDoc() {
   checkPaper();
   $('print-dialog').showModal();
   $('print-go').focus();
+}
+
+async function allowPrinting(doc) {
+  $('notice').hidden = true;
+  const allow = () => { doc.mayPrint = true; };
+  try {
+    const allowed = await inTurn(() => {
+      if (!docs.includes(doc)) return null; // closed since
+      activate(doc);
+      return askPassword(`Printing ${doc.name} needs its author's password. This can differ from the one that opens it.`,
+        (password) => engine('allowPrinting', { id: doc.id, password }), allow);
+    });
+    if (!allowed) return;
+    allow();
+    activate(doc); // another file may have opened meanwhile
+    printDoc();
+  } catch (e) { notice(`${doc.name}: ${e.message}`); }
 }
 
 // Warn when actual-size pages would be cut off.
@@ -1198,12 +1300,12 @@ $('print-form').onsubmit = async (e) => {
   const job = printJob = { cancelled: false };
   try {
     // Not read from the disk again: it may have changed since, and this is what's on screen.
-    const file = doc.clean
-      ? await makeCleanCopy(doc, job, (n, of) => { $('print-go').textContent = `Page ${n} of ${of}…`; })
-      : new Blob([await engine('bytes', { id: doc.id })]);
+    const { buffer, password } = doc.clean
+      ? { buffer: await (await makeCleanCopy(doc, job, (n, of) => { $('print-go').textContent = `Page ${n} of ${of}…`; }))?.arrayBuffer() }
+      : await engine('bytes', { id: doc.id });
     if (job.cancelled) return;
-    const buffer = await file.arrayBuffer();
-    const copy = await engine('layout', { buffer, paper: PAPERS[paper], mode }, [buffer]);
+    const file = new Blob([buffer]);
+    const copy = await engine('layout', { buffer, password, paper: PAPERS[paper], mode }, [buffer]);
     if (job.cancelled) return;
     $('print-dialog').close();
     sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));

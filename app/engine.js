@@ -16,9 +16,12 @@ const RENDER_FLAGS = 0x01 | 0x10; // annotations | RGBA byte order
 const ERRORS = {
   2: 'This file could not be read.',
   3: 'This file is damaged or is not a PDF.',
-  4: 'This file is password-protected, which PDF View does not support yet.',
+  4: 'This file needs a password.',
   5: 'This file uses a type of security PDF View does not support.',
 };
+
+const NEEDS_PASSWORD = 4;
+const MAY_PRINT = 4; // permission flag
 
 const docs = new Map();
 let built = null; // the new PDF, in a worker that makes one
@@ -42,22 +45,37 @@ function readCodes(m, text) {
   return codes;
 }
 
-function openFile(m, buffer) {
+// Older files store passwords in an alphabet of their own, which PDFium doesn't try. These
+// are the characters it has in other places than Latin-1, as [first code, characters].
+const PDF_LETTERS = [[0x18, '˘ˇˆ˙˝˛˚˜'], [0x80, '•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž'], [0xa0, '€']];
+
+// Returns the spelling of the password that works, or undefined.
+function findPassword(password, works) {
+  if (works(password)) return password;
+  const older = password?.replace(/[^\0-\xff]/g, (c) => {
+    const [first, letters] = PDF_LETTERS.find(([, list]) => list.includes(c)) ?? [];
+    return letters ? String.fromCharCode(first + letters.indexOf(c)) : c;
+  }) ?? null;
+  return older !== password && works(older) ? older : undefined;
+}
+
+function openFile(m, buffer, typed = null) {
   const heap = m.pdfium.wasmExports;
   const ptr = heap.malloc(buffer.byteLength) >>> 0;
   if (!ptr) throw new Error('This file is too large to open.');
   m.pdfium.HEAPU8.set(new Uint8Array(buffer), ptr);
-  const doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, null);
+  let doc;
+  const password = findPassword(typed, (p) => (doc = m.FPDF_LoadMemDocument(ptr, buffer.byteLength, p)));
   if (!doc) {
     const code = m.FPDF_GetLastError();
     heap.free(ptr);
-    throw new Error(ERRORS[code] ?? 'This file could not be opened.');
+    throw Object.assign(new Error(ERRORS[code] ?? 'This file could not be opened.'), { code });
   }
   const formInfo = m.PDFiumExt_OpenFormFillInfo();
   const form = m.PDFiumExt_InitFormFillEnvironment(doc, formInfo);
   if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
 
-  return { ptr, size: buffer.byteLength, doc, form, formInfo, text: [] };
+  return { ptr, size: buffer.byteLength, password, doc, form, formInfo, text: [] };
 }
 
 function closeFile(m, d) {
@@ -67,11 +85,11 @@ function closeFile(m, d) {
   m.pdfium.wasmExports.free(d.ptr);
 }
 
-const PLAIN = 3; // without the old file's encryption
+const PLAIN = 3; // without the document's encryption
 
 // Writes the document as a new PDF, a piece at a time, so the whole file never has to
-// fit in PDFium's memory.
-function writeFile(m, doc, use, flags = 0) {
+// fit in PDFium's memory. It never needs a password, even if the document did.
+function writeFile(m, doc, use) {
   const heap = m.pdfium.wasmExports, writer = heap.malloc(8);
   const write = m.pdfium.addFunction((self, data, size) => {
     use(m.pdfium.HEAPU8.subarray(data >>> 0, (data >>> 0) + size));
@@ -79,7 +97,7 @@ function writeFile(m, doc, use, flags = 0) {
   }, 'iiii');
   m.pdfium.setValue(writer, 1, 'i32');
   m.pdfium.setValue(writer + 4, write, 'i32');
-  const written = m.FPDF_SaveAsCopy(doc, writer, flags);
+  const written = m.FPDF_SaveAsCopy(doc, writer, PLAIN);
   m.pdfium.removeFunction(write);
   heap.free(writer);
   if (!written) throw new Error('the new file could not be made.');
@@ -128,7 +146,7 @@ function hasLayers(m, d, bytes) {
   if (plain.found) return true;
   // Compressed objects can hide the word. Writing the file unpacks them.
   packed(bytes);
-  if (packed.found) writeFile(m, d.doc, plain, PLAIN);
+  if (packed.found) writeFile(m, d.doc, plain);
   return plain.found;
 }
 
@@ -151,7 +169,7 @@ function prepare(m, d, bytes, list, isForm) {
   if (isForm) for (const index of new Set(list)) drawForm(m, d, index);
   else if (!hasLayers(m, d, bytes)) return null;
   const chunks = [];
-  writeFile(m, d.doc, (c) => chunks.push(c.slice()), PLAIN);
+  writeFile(m, d.doc, (c) => chunks.push(c.slice()));
   const copy = join(chunks);
   const added = attach(copy, [...new Set(list)].map((i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i)), isForm);
   return added && join([copy, added]);
@@ -257,8 +275,14 @@ function shrink(k, w, h, at) {
 }
 
 const handlers = {
-  open(m, { id, buffer }) {
-    const d = openFile(m, buffer), { doc } = d, heap = m.pdfium.wasmExports;
+  // If the password is missing or wrong, `locked` is the file, to try again with.
+  open(m, { id, buffer, password }) {
+    let d;
+    try { d = openFile(m, buffer, password); } catch (e) {
+      if (e.code !== NEEDS_PASSWORD) throw e;
+      return { result: { locked: buffer }, transfer: [buffer] };
+    }
+    const { doc } = d, heap = m.pdfium.wasmExports;
     const count = m.FPDF_GetPageCount(doc);
     const sizes = new Float32Array(count * 2);
     const out = heap.malloc(8);
@@ -271,7 +295,17 @@ const handlers = {
     }
     heap.free(out);
     docs.set(id, d);
-    return { result: { count, sizes }, transfer: [sizes.buffer] };
+    const mayPrint = (m.FPDF_GetDocPermissions(doc) & MAY_PRINT) !== 0;
+    return { result: { count, sizes, mayPrint, hasPassword: d.password !== null }, transfer: [sizes.buffer] };
+  },
+
+  // Tries the author's password on an open file. Returns whether it may be printed now.
+  allowPrinting(m, { id, password }) {
+    const d = docs.get(id);
+    const works = d && findPassword(password, (p) => m.EPDF_UnlockOwnerPermissions(d.doc, p));
+    if (!works) return { result: false };
+    d.password = works; // opens the file as well as the one before did
+    return { result: (m.FPDF_GetDocPermissions(d.doc) & MAY_PRINT) !== 0 };
   },
 
   async render(m, { id, index, width, height }) {
@@ -300,15 +334,16 @@ const handlers = {
   },
 
   // Returns a copy whose pages are all the paper's size, with the original pages
-  // centred on them. Returns null if every page already fits exactly.
-  layout(m, { buffer, paper, mode }) {
+  // centred on them. Returns null if every page already fits exactly. A file with a
+  // password is always copied, or the browser would ask for it before printing.
+  layout(m, { buffer, password, paper, mode }) {
     const heap = m.pdfium.wasmExports;
     const num = (ptr, i) => m.pdfium.getValue(ptr + i * 4, 'float');
     const put = (ptr, values) => values.forEach((v, i) => m.pdfium.setValue(ptr + i * 4, v, 'float'));
-    const d = openFile(m, buffer), { doc } = d, isForm = d.form && m.FPDF_GetFormType(doc) > 0;
+    const d = openFile(m, buffer, password), { doc } = d, isForm = d.form && m.FPDF_GetFormType(doc) > 0;
     const matrix = heap.malloc(24), box = heap.malloc(16);
     try {
-      let changed = false;
+      let changed = d.password !== null;
       for (let i = 0, count = m.FPDF_GetPageCount(doc); i < count; i++) {
         if (isForm) drawForm(m, d, i);
         const page = m.FPDF_LoadPage(doc, i);
@@ -350,20 +385,20 @@ const handlers = {
     }
   },
 
-  // The open file itself, for a build worker to work on.
+  // The open file itself, as it was opened, and its password if it has one.
   bytes(m, { id }) {
     const d = docs.get(id);
     if (!d) return { result: null };
     const { buffer } = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
-    return { result: buffer, transfer: [buffer] };
+    return { result: { buffer, password: d.password }, transfer: [buffer] };
   },
 
   // Making a new PDF happens in a worker of its own: `append` once for each file, then
   // `finish`. pages are counted from 0, in the order wanted, or missing for the whole file.
-  append(m, { buffer, name, pages }) {
+  append(m, { buffer, password, name, pages }) {
     built ??= { doc: m.FPDF_CreateNewDocument(), repair: [] };
     const out = built.doc, at = m.FPDF_GetPageCount(out);
-    let d = openFile(m, buffer);
+    let d = openFile(m, buffer, password);
     const list = pages ?? Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => i);
     const isForm = d.form !== 0 && m.FPDF_GetFormType(d.doc) > 0;
     const repair = hasPopups(m, d, list);

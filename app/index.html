@@ -66,6 +66,19 @@
   <button id="menu-all" role="menuitem">Select all <kbd>Ctrl+A</kbd></button>
 </div>
 
+<dialog id="password-dialog" aria-labelledby="password-title">
+  <form id="password-form">
+    <h1 id="password-title">Enter password</h1>
+    <p id="password-name"></p>
+    <!-- Not a password box, so the browser doesn't offer to save it as this website's password.
+         PDF passwords have at most 127 characters, and a far longer one would crash PDFium. -->
+    <p><label>Password <input id="password-text" type="text" maxlength="127" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="password-name password-status"></label></p>
+    <p><label><input id="password-show" type="checkbox"> Show password</label></p>
+    <p id="password-status" role="status"></p>
+    <div class="actions"><button type="button" id="password-cancel">Cancel</button><button id="password-go" class="primary">Continue</button></div>
+  </form>
+</dialog>
+
 <dialog id="print-dialog" aria-labelledby="print-title">
   <form id="print-form">
     <h1 id="print-title">Print</h1>
@@ -87,6 +100,7 @@
     <fieldset id="extract-controls"><label>Pages <input id="extract-pages" type="text" autocomplete="off" spellcheck="false" aria-describedby="extract-help extract-status"></label>
       <small id="extract-help">For example 1, 3, 6-8. Pages are saved in the order you type them.</small></fieldset>
     <p id="extract-clean" hidden>Pages are saved with their backgrounds. To remove them, use Save clean copy first and extract from that.</p>
+    <p id="extract-password" hidden>The new file won't need a password.</p>
     <p id="extract-status" role="status"></p>
     <div class="actions"><button type="button" id="extract-cancel">Cancel</button><button id="extract-go" class="primary">Save…</button></div>
   </form>
@@ -100,6 +114,7 @@
       <p><button type="button" id="merge-add">Add files…</button> <span id="merge-total" role="status"></span></p>
     </fieldset>
     <p id="merge-size" role="status" hidden>These files are too large to put together in one go. Remove some, or merge them in smaller groups.</p>
+    <p id="merge-password" hidden>The new file won't need a password.</p>
     <p id="merge-status" role="status"></p>
     <div class="actions"><button type="button" id="merge-cancel">Cancel</button><button id="merge-go" class="primary">Save…</button></div>
   </form>

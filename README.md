@@ -18,9 +18,10 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Print, at actual size or fitted to the page | Working |
 | Extract pages (such as `1,3,6-8`) into a new PDF | Working |
 | Merge several PDFs into one | Working |
-| Password-protected files | Planned |
+| Password-protected files | Working |
 | Fill in forms | Planned |
-| Page thumbnails | Planned |
+| Phone layout | Planned |
+| Bookmarks and headings | Planned |
 
 Editing, annotations, signatures and OCR are deliberately left out.
 
@@ -59,6 +60,14 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
 | `Ctrl+0` | Fit width |
+
+### Password-protected files
+
+PDF View asks for the password when you open a protected file. It tries a password that worked on other files you open later, so a set of statements that share one only asks once. Passwords are kept in memory until you close the window, and never saved.
+
+New files made from a protected one, by extracting, merging or saving a clean copy, open without a password, and don't keep its author's restrictions. The original stays protected.
+
+If a file's author has turned off printing, PDF View asks for the author's password before printing it.
 
 ### Find text
 
@@ -148,7 +157,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `.github/workflows/release.yml` | Puts a release on the website |
 | `update.cmd`, `server.mjs` | Install a test copy from this folder |
 | `app/index.html`, `app/style.css` | The window |
-| `app/main.js` | Tabs, scrolling, zoom, selecting, printing, extracting, merging |
+| `app/main.js` | Tabs, passwords, scrolling, zoom, selecting, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
 | `app/find-text.js` | Text matching for search |

@@ -96,8 +96,11 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 #extract-controls { margin-top: 12px; }
-#extract-name { overflow-wrap: anywhere; color: var(--muted); }
-#extract-pages { width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: light-dark(#fff, #1f2023); }
+#extract-name, #password-name { overflow-wrap: anywhere; color: var(--muted); }
+#password-text { -webkit-text-security: disc; }
+#password-text.shown { -webkit-text-security: none; }
+#password-status:empty { display: none; }
+#extract-pages, #password-text { width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: light-dark(#fff, #1f2023); }
 #extract-status, #merge-status { overflow-wrap: anywhere; }
 #merge-status:empty { display: none; }
 #merge-dialog { width: 480px; }
