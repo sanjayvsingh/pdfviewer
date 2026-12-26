@@ -155,18 +155,19 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'page']) $(id).disabled = !doc;
+  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
   showCleanBar();
-  if (!doc) { $('page').value = ''; return; }
+  if (!doc) { $('page').value = ''; closeFind(); return; }
   layout(doc);
   doc.scroller.scrollTop = doc.scrollTop;
   doc.scroller.scrollLeft = doc.scrollLeft;
   doc.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   doc.scroller.focus({ preventScroll: true });
   refresh();
+  if (!$('find-bar').hidden) runFind(false);
 }
 
 function closeDoc(doc) {
@@ -246,6 +247,7 @@ function refresh() {
     d.mounted.set(i, p);
     place(d, i, p);
     d.sheet.append(div);
+    drawMarks(i);
   }
   if (document.activeElement !== $('page')) $('page').value = pageAt(d, top + h / 3) + 1;
   pump();
@@ -351,6 +353,162 @@ function goToPage(n) {
   active.scroller.scrollLeft = active.scroller.scrollLeft;
   refresh();
 }
+
+// ---------- finding text ----------
+// pages maps a page index to { spans, rects }; rects are looked up when first needed.
+// at is the current match: { page, n }.
+let find = null, findTimer = 0;
+
+function openFind() {
+  if (!active) return;
+  $('find-bar').hidden = false;
+  $('find').ariaPressed = 'true';
+  $('find-text').focus();
+  $('find-text').select();
+  if ($('find-text').value && find?.doc !== active) runFind(false);
+}
+
+function closeFind() {
+  clearTimeout(findTimer);
+  find = null;
+  $('find-bar').hidden = true;
+  $('find').ariaPressed = 'false';
+  clearMarks();
+  active?.scroller.focus({ preventScroll: true });
+}
+
+function visiblePage() {
+  return pageAt(active, active.scroller.scrollTop + active.scroller.clientHeight / 3);
+}
+
+async function runFind(jump) {
+  clearTimeout(findTimer);
+  const doc = active, query = $('find-text').value;
+  const start = find?.doc === doc && find.at ? find.at.page : doc?.count ? visiblePage() : 0;
+  find = null;
+  clearMarks();
+  $('find-status').textContent = '';
+  if (!doc || !query.trim()) return;
+  const f = find = { doc, pages: new Map(), total: 0, chars: 0, done: false, at: null };
+  try {
+    // From the page in view to the end, then the pages before it.
+    for (const [first, to] of [[start, doc.count], [0, start]]) {
+      for (let from = first; from < to;) {
+        const r = await engine('search', { id: doc.id, query, from, to });
+        if (find !== f) return;
+        from = r.next;
+        f.chars += r.chars;
+        for (const [page, spans] of r.found) {
+          f.pages.set(page, { spans, rects: null });
+          f.total += spans.length / 2;
+          drawMarks(page);
+        }
+        if (jump && !f.at && r.found.length) goToMatch(f, { page: r.found[0][0], n: 0 });
+        showFindStatus();
+      }
+    }
+    f.done = true;
+    showFindStatus();
+  } catch (e) {
+    if (find === f) $('find-status').textContent = `Search failed: ${e.message}`;
+  }
+}
+
+function showFindStatus() {
+  const f = find;
+  let text;
+  if (!f.total) text = !f.done ? 'Searching…' : f.chars ? 'No matches' : "This file has no text to search. It's probably a scan.";
+  else {
+    text = f.total === 1 ? '1 match' : `${f.total.toLocaleString()} matches`;
+    if (f.at) {
+      let n = f.at.n + 1;
+      for (const [page, { spans }] of f.pages) if (page < f.at.page) n += spans.length / 2;
+      text = `${n.toLocaleString()} of ${f.total.toLocaleString()}`;
+    }
+    if (!f.done) text += '…';
+  }
+  $('find-status').textContent = text;
+}
+
+function stepFind(direction) {
+  const f = find;
+  if (!f || f.doc !== active) { runFind(true); return; }
+  if (!f.total) return;
+  const pages = [...f.pages.keys()].sort((a, b) => a - b);
+  const count = (page) => f.pages.get(page).spans.length / 2;
+  let to;
+  if (!f.at) {
+    const here = visiblePage();
+    const page = direction > 0 ? pages.find((p) => p >= here) ?? pages[0] : pages.findLast((p) => p <= here) ?? pages.at(-1);
+    to = { page, n: direction > 0 ? 0 : count(page) - 1 };
+  } else {
+    to = { page: f.at.page, n: f.at.n + direction };
+    if (to.n < 0 || to.n >= count(to.page)) {
+      to.page = pages.at((pages.indexOf(to.page) + direction) % pages.length);
+      to.n = direction > 0 ? 0 : count(to.page) - 1;
+    }
+  }
+  goToMatch(f, to);
+}
+
+async function matchRects(f, page) {
+  const p = f.pages.get(page);
+  p.rects ??= engine('locate', { id: f.doc.id, index: page, spans: p.spans }).then((r) => r ?? [], () => []);
+  return p.rects;
+}
+
+async function goToMatch(f, to) {
+  const before = f.at;
+  f.at = to;
+  showFindStatus();
+  const rect = (await matchRects(f, to.page))[to.n]?.[0];
+  if (find !== f || f.at !== to || active !== f.doc) return;
+  const d = f.doc, s = d.scroller;
+  const [x, y, w, h] = rect ?? [0, 0, 0, 0];
+  const top = d.tops[to.page] + y * pageH(d, to.page), bottom = top + h * pageH(d, to.page);
+  const left = (d.sheetW - pageW(d, to.page)) / 2 + x * pageW(d, to.page), right = left + w * pageW(d, to.page);
+  if (top < s.scrollTop + 20 || bottom > s.scrollTop + s.clientHeight - 20) s.scrollTop = top - s.clientHeight / 3;
+  if (left < s.scrollLeft + 20 || right > s.scrollLeft + s.clientWidth - 20) s.scrollLeft = left - s.clientWidth / 3;
+  refresh();
+  if (before) drawMarks(before.page);
+  drawMarks(to.page);
+}
+
+function clearMarks() {
+  for (const el of document.querySelectorAll('.marks')) el.remove();
+}
+
+async function drawMarks(page) {
+  const f = find, d = active;
+  if (!f || f.doc !== d || !f.pages.has(page)) return;
+  const p = d.mounted.get(page);
+  if (!p) return;
+  const rects = await matchRects(f, page);
+  if (find !== f || d.mounted.get(page) !== p) return;
+  const layer = document.createElement('div');
+  layer.className = 'marks';
+  rects.forEach((match, n) => {
+    for (const [x, y, w, h] of match) {
+      const mark = document.createElement('div');
+      if (f.at?.page === page && f.at.n === n) mark.className = 'current';
+      Object.assign(mark.style, { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
+      layer.append(mark);
+    }
+  });
+  p.div.querySelector('.marks')?.remove();
+  p.div.append(layer);
+}
+
+$('find').onclick = () => ($('find-bar').hidden ? openFind() : closeFind());
+$('find-close').onclick = closeFind;
+$('find-next').onclick = () => stepFind(1);
+$('find-prev').onclick = () => stepFind(-1);
+$('find-text').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(() => runFind(true), 150); };
+$('find-text').onkeydown = (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (findTimer && !find) runFind(true); else stepFind(e.shiftKey ? -1 : 1);
+};
 
 // ---------- removing backgrounds: the preview is the page itself, redrawn clean ----------
 let exporting = null;
@@ -524,7 +682,7 @@ function sendToPrinter(blob) {
 // ---------- controls ----------
 $('open').onclick = $('open-empty').onclick = pickFiles;
 $('print').onclick = printDoc;
-$('about').onclick = () => $('about-dialog').showModal();
+$('about').onclick = () => { $('about-dialog').showModal(); $('about-close').focus(); };
 $('about-close').onclick = () => $('about-dialog').close();
 $('zoom-in').onclick = zoomIn;
 $('zoom-out').onclick = zoomOut;
@@ -539,11 +697,18 @@ $('page').onkeydown = (e) => {
 };
 
 addEventListener('keydown', (e) => {
+  if (!document.querySelector('dialog[open]') && !e.ctrlKey && !e.altKey) {
+    if (e.key === 'F3') {
+      e.preventDefault();
+      if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape' && !$('find-bar').hidden) closeFind();
+  }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[opw]$/i.test(e.key)) e.preventDefault(); return; }
+  if (document.querySelector('dialog[open]')) { if (/^[fopw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase();
   let run = null;
   if (key === 'o') run = pickFiles;
+  else if (key === 'f') run = openFind;
   else if (key === 'p') run = printDoc;
   else if (key === '=' || key === '+') run = zoomIn;
   else if (key === '-') run = zoomOut;

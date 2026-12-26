@@ -1,6 +1,7 @@
 // Runs PDFium in a background thread so the window never freezes.
 import { init } from './vendor/pdfium/index.browser.js';
 import { clean } from './clean.js';
+import { indexText, makePattern, findSpans } from './find-text.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
@@ -20,6 +21,16 @@ const docs = new Map();
 const ready = init({
   locateFile: () => new URL('./vendor/pdfium/pdfium.wasm', import.meta.url).href,
 }).then((m) => { m.PDFiumExt_Init(); return m; });
+
+function withText(m, d, index, use) {
+  const page = m.FPDF_LoadPage(d.doc, index);
+  if (!page) return null;
+  const text = m.FPDFText_LoadPage(page);
+  try { return text ? use(page, text) : null; } finally {
+    if (text) m.FPDFText_ClosePage(text);
+    m.FPDF_ClosePage(page);
+  }
+}
 
 function drawGray(m, d, page, W, H) {
   const bitmap = m.FPDFBitmap_CreateEx(W, H, FORMAT_GRAY, 0, 0);
@@ -123,7 +134,7 @@ const handlers = {
       sizes[i * 2 + 1] = h > 0 ? h : 792;
     }
     heap.free(out);
-    docs.set(id, { ptr, doc, form, formInfo });
+    docs.set(id, { ptr, doc, form, formInfo, text: [] });
     return { result: { count, sizes }, transfer: [sizes.buffer] };
   },
 
@@ -213,6 +224,54 @@ const handlers = {
       heap.free(box);
       heap.free(ptr);
     }
+  },
+
+  // Searches pages from `from` up to `to`, but stops after a moment so pages can be
+  // drawn in between. The caller continues at `next`.
+  search(m, { id, query, from, to }) {
+    const d = docs.get(id), pattern = makePattern(query);
+    const found = [];
+    let chars = 0, next = from;
+    if (!d || !pattern) return { result: { found, chars, next: to } };
+    for (const stop = performance.now() + 30; next < to && performance.now() < stop; next++) {
+      d.text[next] ??= withText(m, d, next, (page, text) => {
+        const codes = new Array(Math.max(0, m.FPDFText_CountChars(text)));
+        for (let i = 0; i < codes.length; i++) codes[i] = m.FPDFText_GetUnicode(text, i);
+        return indexText(codes);
+      }) ?? indexText([]);
+      chars += d.text[next].from.length;
+      const spans = findSpans(d.text[next], pattern);
+      if (spans.length) found.push([next, spans]);
+    }
+    return { result: { found, chars, next } };
+  },
+
+  // Where matches are on the page. For each one, a list of [x, y, width, height]
+  // as fractions of the page size: more than one if it runs over a line break.
+  locate(m, { id, index, spans }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const SCALE = 20000, heap = m.pdfium.wasmExports, mem = heap.malloc(32);
+    const at = (page, x, y) => {
+      m.FPDF_PageToDevice(page, 0, 0, SCALE, SCALE, 0, x, y, mem, mem + 4);
+      return [m.pdfium.getValue(mem, 'i32') / SCALE, m.pdfium.getValue(mem + 4, 'i32') / SCALE];
+    };
+    const result = withText(m, d, index, (page, text) => {
+      const all = [];
+      for (let s = 0; s < spans.length; s += 2) {
+        const rects = [];
+        for (let i = 0, n = m.FPDFText_CountRects(text, spans[s], spans[s + 1]); i < n; i++) {
+          if (!m.FPDFText_GetRect(text, i, mem, mem + 8, mem + 16, mem + 24)) continue;
+          const [left, top, right, bottom] = [0, 8, 16, 24].map((o) => m.pdfium.getValue(mem + o, 'double'));
+          const [x0, y0] = at(page, left, top), [x1, y1] = at(page, right, bottom);
+          rects.push([Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)]);
+        }
+        all.push(rects);
+      }
+      return all;
+    });
+    heap.free(mem);
+    return { result };
   },
 
   // The cleaned page as it will look, for the screen. dpi is the screen image's resolution.

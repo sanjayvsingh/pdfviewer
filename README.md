@@ -13,14 +13,15 @@ PDF View runs as an installed web app in Chrome. It has its own window, icon and
 | Open several files as tabs | Working |
 | Zoom, fit width, fit page, go to page | Working |
 | Remove page backgrounds for laser printing | Working |
+| Text search | Working |
 | Print, at actual size or fitted to the page | Working |
-| Text search | Planned |
 | Extract pages (such as `1,3,6-8`) into a new PDF | Planned |
 | Merge several PDFs into one | Planned |
 | Password-protected files | Planned |
+| Fill in forms | Planned |
 | Page thumbnails | Planned |
 
-Editing, annotations, form filling, signatures and OCR are deliberately left out.
+Editing, annotations, signatures and OCR are deliberately left out.
 
 ## Install
 
@@ -50,10 +51,19 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 |---|---|
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
+| `Ctrl+F` | Find text |
+| `Enter` / `Shift+Enter`, or `F3` / `Shift+F3` | Next / previous match |
+| `Esc` | Close search |
 | `Ctrl+W`, or middle-click a tab | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
 | `Ctrl+0` | Fit width |
+
+### Find text
+
+Press `Ctrl+F` and type. Every match is highlighted, and the current one is orange. Search ignores case and accents, and finds words and phrases that run over a line break.
+
+Scanned pages can only be searched if the scanner or another program added a text layer to them.
 
 ### Print
 
@@ -117,6 +127,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/main.js` | Tabs, scrolling, zoom, printing |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
+| `app/find-text.js` | Text matching for search |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
