@@ -31,6 +31,8 @@ Editing, annotations, signatures and OCR are deliberately left out.
 
 PDF View is now in the Start menu, and works without the internet.
 
+The page also works in Firefox, but Firefox can't install it. There, new files go to the browser's downloads instead of asking where to save.
+
 ### Make it your default PDF app
 
 1. Right-click any PDF in File Explorer and choose **Open with > Choose another app**.

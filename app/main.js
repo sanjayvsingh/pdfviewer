@@ -99,7 +99,20 @@ async function openOne({ file, handle }, startedAt) {
   activate(doc);
 }
 
+// Firefox and Safari can't install the app or give it file handles, but opening, reading and
+// saving copies work there too.
+let fileInput = null;
+function pickWithInput(use) {
+  fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.pdf,application/pdf';
+  fileInput.multiple = true;
+  fileInput.onchange = () => use([...fileInput.files].map((file) => ({ file })));
+  fileInput.click();
+}
+
 async function pickFiles(use = openItems) {
+  if (!window.showOpenFilePicker) { pickWithInput(use); return; }
   try {
     const handles = await showOpenFilePicker({
       id: 'pdfs', multiple: true,
@@ -141,9 +154,9 @@ async function takeFiles(transfer) {
   const startedAt = performance.now();
   // Both must be requested before the first await, or the browser clears them.
   const items = [...transfer.items].filter((i) => i.kind === 'file')
-    .map((i) => ({ file: i.getAsFile(), handle: i.getAsFileSystemHandle() }));
+    .map((i) => ({ file: i.getAsFile(), handle: i.getAsFileSystemHandle?.() }));
   const resolved = await Promise.all(items.map(async ({ file, handle }) => {
-    const h = await handle.catch(() => null);
+    const h = await handle?.catch(() => null);
     return h?.kind === 'file' ? { file, handle: h } : { file };
   }));
   if ($('merge-dialog').open) addToMerge(resolved); else openItems(resolved, startedAt);
@@ -208,6 +221,14 @@ async function write(target, blob) {
   }
 }
 
+function download(name, blob) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 // Makes a new file, then asks where to put it, in that order: until it is ready, nothing
 // on the disk is touched, so cancelling or failing is harmless. A job is something that can
 // be cancelled until the place is chosen. Returns whether the file was saved.
@@ -217,6 +238,11 @@ async function saveNew({ name, inUse, job, button, make }) {
   try {
     const blob = await make();
     if (!blob || job.cancelled) return false;
+    if (!window.showSaveFilePicker) {
+      download(name, blob);
+      notice(`${name} is in your browser's downloads.`);
+      return true;
+    }
     await keepNewer(inUse);
     if (job.cancelled) return false;
     while (!navigator.userActivation.isActive) {
@@ -1194,7 +1220,14 @@ function sendToPrinter(blob) {
   printUrl = URL.createObjectURL(blob);
   printFrame = document.createElement('iframe');
   printFrame.id = 'print-frame';
-  printFrame.onload = () => { printFrame.contentWindow.focus(); printFrame.contentWindow.print(); };
+  printFrame.onload = () => {
+    try {
+      printFrame.contentWindow.focus();
+      printFrame.contentWindow.print();
+    } catch { // some browsers keep their PDF viewer out of reach
+      notice("This browser can't print from here.", { label: 'Open it to print', run: () => { $('notice').hidden = true; open(printUrl, '_blank'); } });
+    }
+  };
   printFrame.src = printUrl;
   document.body.append(printFrame);
 }
