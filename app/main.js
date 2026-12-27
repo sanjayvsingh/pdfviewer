@@ -3,6 +3,7 @@ import { arrange, hit, unitAt, highlight, ends } from './select-text.js';
 import { parsePages } from './page-list.js';
 import { dropTitle } from './headings.js';
 import { makeField, makeLocked, readField, showField, lettersMissing } from './forms.js';
+import { makeAdding } from './add.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -105,7 +106,7 @@ async function openOne({ file, handle }, startedAt) {
   const id = nextDoc++;
   const opened = await openInEngine(file.name, id, buffer);
   if (!opened) return; // no password given
-  const { count, sizes, title, isForm, mayPrint, mayFill, hasPassword } = opened;
+  const { count, sizes, title, isForm, mayPrint, mayFill, mayAdd, hasPassword } = opened;
   startedAt = Math.max(startedAt, lastAsked); // don't count typing a password, for this file or one before it
 
   const scroller = document.createElement('div');
@@ -115,7 +116,7 @@ async function openOne({ file, handle }, startedAt) {
   sheet.className = 'sheet';
   scroller.append(sheet);
   const doc = {
-    id, name: file.name, title, file, handle, count, sizes, isForm, mayPrint, mayFill, hasPassword, scroller, sheet,
+    id, name: file.name, title, file, handle, count, sizes, isForm, mayPrint, mayFill, mayAdd, hasPassword, scroller, sheet,
     changed: false, edits: 0, redraw: { all: 0, pages: new Map() },
     fit: isTouch ? 'width' : 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
@@ -555,13 +556,12 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['contents', 'share', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
+  for (const id of ['contents', 'share', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'add', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.title || doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
-  $('save').hidden = !doc?.isForm;
   $('save').disabled = !doc?.changed;
-  showCleanBar();
+  showBars();
   showContents();
   if (!doc) { $('page').value = ''; closeFind(); return; }
   layout(doc, doc.place?.shown);
@@ -662,6 +662,7 @@ function place(d, i, p) {
 
 function unmount(d, i) {
   const p = d.mounted.get(i);
+  adding.leave(d, i);
   p.div.remove();
   if (p.canvas) p.canvas.width = p.canvas.height = 0; // release memory now
   d.mounted.delete(i);
@@ -700,6 +701,7 @@ function target(d, i) {
   let h = Math.max(1, Math.round(snap(pageH(d, i)) * devicePixelRatio));
   const over = Math.sqrt((w * h) / MAX_PIXELS);
   if (over > 1) { w = Math.max(1, Math.floor(w / over)); h = Math.max(1, Math.floor(h / over)); }
+  if (d.adding) return { w, h, options: null, bare: true, key: `${w}x${h}:bare` };
   const options = d.clean && !d.clean.showOriginal ? { mode: d.clean.mode, strength: d.clean.strength } : null;
   const key = `${w}x${h}:${d.redraw.all}:${d.redraw.pages.get(i) ?? 0}${options ? `:${options.mode}:${options.strength}` : ''}`;
   return { w, h, options, key };
@@ -722,6 +724,7 @@ async function pump() {
       if (best < 0) {
         for (const i of d.mounted.keys()) {
           if (d.isForm) loadFields(d, i);
+          if (d.adding) adding.load(d, i);
           loadText(d, i); // for selecting, once the drawing is done
         }
         break;
@@ -733,7 +736,7 @@ async function pump() {
         const args = { id: d.id, index: best, width: t.w, height: t.h };
         bitmap = t.options
           ? await engine('cleanPreview', { ...args, dpi: (t.w / d.sizes[best * 2]) * 72, options: t.options })
-          : await engine('render', args);
+          : await engine('render', { ...args, bare: t.bare });
       }
       catch (e) { p.failed = true; if (docs.includes(d)) notice(`${d.name}: ${e.message}`); continue; }
       if (!bitmap) continue;
@@ -743,6 +746,7 @@ async function pump() {
       p.canvas.height = t.h;
       p.canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
       p.key = t.key;
+      if (!t.bare) adding.drawn(d, best);
       for (const el of stored) el.classList.remove('typed', 'stored');
       if (!d.timing) {
         d.timing = `Opened in ${Math.round(performance.now() - d.startedAt)} ms`;
@@ -805,7 +809,7 @@ view.addEventListener('touchstart', (e) => {
   if (e.touches.length === 2) {
     e.preventDefault();
     pinch = { ...spread(e.touches), zoom: active.zoom, from: spread(e.touches).size };
-  } else if (e.touches.length === 1 && !e.target.closest('.fields')) {
+  } else if (e.touches.length === 1 && !e.target.closest('.fields, .adding .stamps')) {
     const { clientX: x, clientY: y } = e.touches[0];
     const held = hold = { x, y };
     hold.timer = setTimeout(async () => {
@@ -1354,7 +1358,7 @@ function drawSelection(d, i) {
 function startSelection(e) {
   const d = active, box = d.scroller.getBoundingClientRect();
   if (e.button || e.clientX >= box.left + d.scroller.clientWidth || e.clientY >= box.top + d.scroller.clientHeight) return; // a scrollbar
-  if (pointer === 'touch' || e.target.closest('.fields')) return; // see tapPage
+  if (pointer === 'touch' || e.target.closest('.fields, .adding .stamps')) return; // see tapPage
   e.preventDefault();
   getSelection().removeAllRanges();
   d.scroller.focus({ preventScroll: true });
@@ -1425,7 +1429,7 @@ function endDrag() {
 }
 
 function showTextCursor(e) {
-  if (active) active.scroller.style.cursor = drag || textAt(e.clientX, e.clientY).at?.on ? 'text' : '';
+  if (active) active.scroller.style.cursor = drag || active.adding ? '' : textAt(e.clientX, e.clientY).at?.on ? 'text' : '';
 }
 
 function selectAll() {
@@ -1457,7 +1461,7 @@ async function copySelection() {
 }
 
 function openTextMenu(e) {
-  if (e.target.closest('.fields')) return;
+  if (e.target.closest('.fields, .editing')) return;
   e.preventDefault();
   if (pointer === 'touch') return; // see selectWord
   $('menu-copy').disabled = !active.selection;
@@ -1515,7 +1519,7 @@ function loadFields(d, i) {
       };
       p.fields.onchange = ({ target: el }) => storeField(el);
       p.fields.addEventListener('focusout', ({ target: el }) => storeField(el)); // also if it ends up as it was
-      p.fields.addEventListener('focusin', ({ target: el }) => { if (isTouch && isTyped(el)) enlargeField(el); });
+      p.fields.addEventListener('focusin', ({ target: el }) => { if (isTouch && isTyped(el)) enlargeField(el, d); });
     }
     p.div.append(p.fields);
   }).catch(() => {}); // a damaged page has already been reported
@@ -1526,6 +1530,7 @@ function loadFields(d, i) {
 function storeTyped() {
   const el = document.activeElement;
   if (el?.place) storeField(el);
+  adding.store();
 }
 
 let warned = null, warning = ''; // the field the notice is about, and what it says
@@ -1644,7 +1649,7 @@ async function goToField(d, page, step) {
 
 view.addEventListener('keydown', (e) => {
   const el = e.target, d = active;
-  if (!d?.isForm || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!d?.isForm || d.adding || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
   const step = e.shiftKey ? -1 : 1;
   if (e.key === 'Tab' && el === d.scroller && step > 0) { // the first one in sight, not above it
     const page = nextFields(d, visiblePage() - 1, 1);
@@ -1687,15 +1692,36 @@ view.addEventListener('keydown', (e) => {
 
 // On a phone, fields are too small to type in. The keyboard also takes up half the screen,
 // so the page can't stay fitted to it.
-function enlargeField(el) {
-  const { d } = el.place, s = d.scroller;
+function enlargeField(el, d) {
+  const s = d.scroller;
   setZoom(d.zoom * Math.max(1, 16 / parseFloat(getComputedStyle(el).fontSize)));
   const box = s.getBoundingClientRect(), at = el.getBoundingClientRect();
   if (at.left < box.left || at.right > box.right) s.scrollLeft += at.left - box.left - 16;
   if (at.top < box.top || at.bottom > box.top + s.clientHeight * 0.4) s.scrollTop += at.top - box.top - s.clientHeight * 0.2;
 }
 
-// ---------- saving a filled-in form ----------
+// ---------- adding text and signatures ----------
+const adding = makeAdding({
+  $, view, engine, notice, setChanged, refresh, visiblePage, goToPage, watchBack, showBars, current: () => active,
+  sizeOf: (d, i) => [d.sizes[i * 2], d.sizes[i * 2 + 1]], enlarge: (el, d) => { if (isTouch) enlargeField(el, d); },
+});
+
+function toggleAdding() {
+  if (!active) return;
+  if (active.adding) adding.close();
+  else if (active.mayAdd) { storeTyped(); setSelection(active, null); adding.open(); } else offerUnlock(active, 'mayAdd');
+}
+
+const showSave = () => { $('save').hidden = !active?.isForm && !active?.canSave; };
+
+// The bars that belong to the file on show, one at a time.
+function showBars() {
+  showSave();
+  adding.showBar();
+  showCleanBar();
+}
+
+// ---------- saving a filled-in form or what was added ----------
 // Saving can replace the file or make a new one, so the first time, a window asks. The tab
 // then goes on with the file that was chosen, and saving again just saves.
 let saving = null; // while the window is open: { doc, closing, job }
@@ -1704,9 +1730,10 @@ function setChanged(d, changed) {
   if (!changed) d.typing = null;
   if (d.changed === changed) return;
   d.changed = changed;
+  if (changed) d.canSave = true;
   d.tab.classList.toggle('changed', changed);
   d.tab.firstChild.title = changed ? `${d.name} (not saved)` : d.name;
-  if (d === active) $('save').disabled = !changed;
+  if (d === active) { $('save').disabled = !changed; showSave(); }
   watchChanges();
 }
 
@@ -1714,7 +1741,8 @@ function setChanged(d, changed) {
 function watchChanges() {
   watchBack('save', isAndroid && docs.some((d) => d.changed), () => {
     // What was opened before the first change comes first.
-    if (watchers.find) closeFind();
+    if (watchers.add) adding.close();
+    else if (watchers.find) closeFind();
     else if (watchers.contents) openContents(false);
     else { closeDoc(active?.changed ? active : docs.find((d) => d.changed)); return; }
     watchChanges();
@@ -1737,7 +1765,7 @@ async function saveDoc(choose = false) {
 function askToSave(doc, closing = false, problem = '') {
   const own = hasPickers && !!doc.handle;
   saving = { doc, closing, job: null };
-  $('save-name').textContent = closing ? `${doc.name} has changes that aren't saved yet.` : `What you filled in can go in ${own ? `${doc.name}, or in ` : ''}a new file.`;
+  $('save-name').textContent = closing ? `${doc.name} has changes that aren't saved yet.` : `Your changes can go in ${own ? `${doc.name}, or in ` : ''}a new file.`;
   $('save-signed').hidden = !doc.form?.signed;
   $('save-status').textContent = problem && `Could not save: ${problem}`;
   $('save-drop').hidden = !closing;
@@ -1769,8 +1797,8 @@ async function saveOver(doc) {
 
 async function saveAsNew(doc, job) {
   storeTyped();
-  const { edits } = doc, [, base, n] = /^(.*?)(?: \(filled(?: (\d+))?\))?$/s.exec(baseName(doc.name));
-  const name = `${base} (filled${base === baseName(doc.name) ? '' : ` ${+(n ?? 1) + 1}`}).pdf`;
+  const { edits } = doc, [, base, was, n] = /^(.*?)(?: \((filled|edited)(?: (\d+))?\))?$/s.exec(baseName(doc.name));
+  const name = `${base} (${was ?? (doc.isForm ? 'filled' : 'edited')}${base === baseName(doc.name) ? '' : ` ${+(n ?? 1) + 1}`}).pdf`;
   const make = async () => {
     const file = await fileOf(doc.id);
     checkStored(doc);
@@ -1836,7 +1864,7 @@ let exporting = null;
 function showCleanBar() {
   const c = active?.clean;
   $('clean').ariaPressed = String(!!c);
-  $('clean-bar').hidden = !c;
+  $('clean-bar').hidden = !c || active.adding;
   if (!c) return;
   $('clean-mode').value = c.mode;
   $('clean-strength').value = c.strength;
@@ -1845,6 +1873,7 @@ function showCleanBar() {
 
 function toggleClean() {
   if (!active) return;
+  adding.close();
   active.clean = active.clean ? null : { mode: 'text', strength: 40, showOriginal: false };
   showCleanBar();
   refresh();
@@ -2098,7 +2127,7 @@ function printDoc() {
 
 // Offers to unlock what a file's author turned off: 'mayPrint' or 'mayFill'.
 function offerUnlock(doc, what) {
-  notice(`${doc.name} doesn't allow ${what === 'mayPrint' ? 'printing' : 'filling in its form'}. Its author turned that off.`,
+  notice(`${doc.name} doesn't allow ${{ mayPrint: 'printing', mayFill: 'filling in its form', mayAdd: 'adding anything to it' }[what]}. Its author turned that off.`,
     { label: "Enter the author's password", run: () => unlockDoc(doc, what) });
 }
 
@@ -2112,7 +2141,7 @@ async function unlockDoc(doc, what) {
     const allowed = await inTurn(() => {
       if (!docs.includes(doc)) return null; // closed since
       activate(doc);
-      return askPassword(`${what === 'mayPrint' ? 'Printing' : 'Filling in'} ${doc.name} needs its author's password. This can differ from the one that opens it.`,
+      return askPassword(`${{ mayPrint: 'Printing', mayFill: 'Filling in', mayAdd: 'Adding to' }[what]} ${doc.name} needs its author's password. This can differ from the one that opens it.`,
         async (password) => {
           const rights = await engine('unlock', { id: doc.id, password });
           return rights?.[what] ? rights : null;
@@ -2122,6 +2151,7 @@ async function unlockDoc(doc, what) {
     allow(allowed);
     activate(doc); // another file may have opened meanwhile
     if (what === 'mayPrint') printDoc();
+    if (what === 'mayAdd' && !doc.adding) toggleAdding();
   } catch (e) { notice(`${doc.name}: ${e.message}`); }
 }
 
@@ -2215,6 +2245,7 @@ function sendToPrinter(blob) {
 $('open').onclick = $('open-empty').onclick = () => pickFiles();
 $('print').onclick = printDoc;
 $('save').onclick = () => { storeTyped(); saveDoc(); };
+$('add').onclick = toggleAdding;
 $('about').onclick = () => { $('about-dialog').showModal(); $('about-close').focus(); };
 $('about-close').onclick = () => $('about-dialog').close();
 $('zoom-in').onclick = zoomIn;
@@ -2230,15 +2261,15 @@ $('page').onkeydown = (e) => {
 };
 
 // In a small window, the buttons that don't fit are listed in a menu.
-const MORE = ['share', 'print', 'clean', 'extract', 'merge', 'zoom-in', 'zoom-out', 'fit-width', 'fit-page', 'about'];
+const MORE = ['share', 'print', 'add', 'clean', 'extract', 'merge', 'zoom-in', 'zoom-out', 'fit-width', 'fit-page', 'about'];
 $('more-menu').addEventListener('beforetoggle', (e) => {
   if (e.newState !== 'open') return;
   $('more-menu').style.top = `${Math.min($('more').getBoundingClientRect().bottom, innerHeight / 4)}px`;
   $('more-menu').replaceChildren(...MORE.filter((id) => !$(id).hidden).map((id) => {
     const button = document.createElement('button'), label = document.createElement('span');
     label.textContent = $(id).ariaLabel;
-    button.role = id === 'clean' ? 'menuitemcheckbox' : 'menuitem';
-    if (id === 'clean') button.ariaChecked = $(id).ariaPressed;
+    button.role = $(id).ariaPressed ? 'menuitemcheckbox' : 'menuitem';
+    if ($(id).ariaPressed) button.ariaChecked = $(id).ariaPressed;
     button.disabled = $(id).disabled;
     button.append($(id).firstElementChild.cloneNode(true), label);
     button.onclick = () => { if (!id.startsWith('zoom')) $('more-menu').hidePopover(); $(id).click(); };
@@ -2268,15 +2299,18 @@ addEventListener('keydown', (e) => {
     } else if (e.key === 'Escape' && !$('more-menu').matches(':popover-open') && !Object.keys(watchers).some((name) => name !== 'save')) {
       if (active?.selection) e.preventDefault(); // or `watchers.save` would ask about saving
       if (contentsOpen && isNarrow.matches) $('contents-close').click();
-      else if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
+      else if (!$('find-bar').hidden) closeFind(); else if (active?.adding) adding.close(); else if (active) setSelection(active, null);
     }
   }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[befmopsw]$/i.test(e.key)) e.preventDefault(); return; }
+  if (document.querySelector('dialog[open]')) { if (/^[befmopstw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"], textarea');
   let run = null;
   if (key === 'o') run = () => pickFiles();
   else if (key === 'b' && active) run = () => $('contents').click();
+  else if (key === 't' && active) run = toggleAdding;
+  else if (key === 'z' && active?.adding && !typing) run = e.shiftKey ? adding.redo : adding.undo;
+  else if (key === 'y' && active?.adding && !typing) run = adding.redo;
   else if (key === 'e') run = openExtract;
   else if (key === 'm') run = openMerge;
   else if (key === 'f') run = openFind;

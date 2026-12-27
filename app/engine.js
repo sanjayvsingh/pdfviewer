@@ -4,11 +4,12 @@ import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
 import { findHeadings, tidyLevels, roundSize } from './headings.js';
+import { PAD, LINE, BASE, trace, readStamp, writeStamp } from './stamps.js';
 import { LAYERS, attach, restore, tidyForm, addFilled } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
-const ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
+const ANNOT_STAMP = 13, ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
 const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
 const MOST_BOOKMARKS = 20000, DEEPEST = 60; // damaged files can go round in circles
 // In the names of fonts. CMB, SFB and SFSX are what TeX calls its bold ones.
@@ -32,6 +33,7 @@ const MAY_PRINT = 4, MAY_COMMENT = 1 << 5, MAY_FILL = 1 << 8; // permission flag
 // Form fields: their types, some of their flags, and the event that works out their value.
 const TICK_BOX = 2, RADIO = 3, COMBO = 4, LIST = 5, TEXT_FIELD = 6;
 const READ_ONLY = 1, MULTILINE = 1 << 12, HIDDEN = 2 | 32;
+const PRINTED = 4, STAMP_KEY = 'PDFView'; // a stamp's flag, and what it's known by
 const ON_CALCULATE = 15, SPACE = 32;
 
 const docs = new Map();
@@ -383,14 +385,25 @@ function filledFile(m, d) {
     writeFile(m, doc, (c) => chunks.push(c.slice()), how);
     return join(chunks);
   };
-  const copy = write(d.doc, AS_IT_WAS);
+  // What was added and deleted again is still in the document, though nothing shows it. It's
+  // gone once PDFium has opened the new file and written that.
+  const writeTidy = (how) => {
+    const bytes = write(d.doc, how);
+    if (!d.leftovers) return bytes;
+    let again = null;
+    try {
+      again = openFile(m, bytes.buffer, how === PLAIN ? null : d.password);
+      return write(again.doc, how);
+    } catch { return bytes; /* no room for two: saving matters more */ } finally { if (again) closeFile(m, again); }
+  };
+  const copy = writeTidy(AS_IT_WAS);
   const pages = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
   if (isSigned(m, d)) {
     const original = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
     let blank = null;
     try {
       blank = openFile(m, original.buffer, d.password);
-      return { bytes: join([original, ...addFilled(original, write(blank.doc, PLAIN), write(d.doc, PLAIN), copy, pages)]), breaks: false };
+      return { bytes: join([original, ...addFilled(original, write(blank.doc, PLAIN), writeTidy(PLAIN), copy, pages)]), breaks: false };
     } catch { /* damaged or too large: the whole file anew is the best that can be done */ } finally { if (blank) closeFile(m, blank); }
   }
   let added = null;
@@ -489,10 +502,7 @@ function redrawField(m, d, page, field) {
 
 // Leaves a list of choices without one, which PDFium's forms can't do, on all these pages.
 function clearChoice(m, d, annot, field, pages) {
-  const empty = m.pdfium.wasmExports.malloc(2);
-  m.pdfium.stringToUTF16('', empty, 2);
-  m.EPDFAnnot_SetFormFieldValue(d.form, annot, empty);
-  m.pdfium.wasmExports.free(empty);
+  withUtf16(m, '', (empty) => m.EPDFAnnot_SetFormFieldValue(d.form, annot, empty));
   for (const page of pages) redrawField(m, d, page, field);
 }
 
@@ -528,6 +538,137 @@ function isCut(m, annot, multiline) {
   const w = Math.abs(f(2) - f(0)), h = Math.abs(f(1) - f(3));
   heap.free(mem);
   return left < -2 || right > Math.max(w, multiline ? 0 : h) + 2 || (multiline && bottom < -2);
+}
+
+// Turns places on a page seen upright, in points from its top left corner, into the page's
+// own. `turn` has the first four numbers of a matrix that does the same.
+function placer(m, page) {
+  const W = m.FPDF_GetPageWidthF(page), H = m.FPDF_GetPageHeightF(page), FINE = 100;
+  const at = (x, y) => {
+    const mem = m.pdfium.wasmExports.malloc(16);
+    m.FPDF_DeviceToPage(page, 0, 0, Math.round(W * FINE), Math.round(H * FINE), 0, Math.round(x * FINE), Math.round(y * FINE), mem, mem + 8);
+    const spot = [m.pdfium.getValue(mem, 'double'), m.pdfium.getValue(mem + 8, 'double')];
+    m.pdfium.wasmExports.free(mem);
+    return spot;
+  };
+  const [x0, y0] = at(0, 0), [x1, y1] = at(100, 0), [x2, y2] = at(0, 100);
+  return { at, turn: [(x1 - x0) / 100, (y1 - y0) / 100, (x0 - x2) / 100, (y0 - y2) / 100] };
+}
+
+const nameOf = (m, annot) => readText(m, (ptr, size) => m.FPDFAnnot_GetStringValue(annot, 'NM', ptr, size));
+
+function withUtf16(m, text, use) {
+  const size = text.length * 2 + 2, ptr = m.pdfium.wasmExports.malloc(size);
+  m.pdfium.stringToUTF16(text, ptr, size);
+  try { return use(ptr); } finally { m.pdfium.wasmExports.free(ptr); }
+}
+
+// Calls use(annot, about, i) for everything on a page that PDF View added.
+function eachStamp(m, page, use) {
+  for (let i = m.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--) {
+    const annot = m.FPDFPage_GetAnnot(page, i);
+    if (!annot) continue;
+    const isOurs = m.FPDFAnnot_GetSubtype(annot) === ANNOT_STAMP && m.FPDFAnnot_HasKey(annot, STAMP_KEY);
+    const about = isOurs && readStamp(readRaw(m, (ptr, size) => m.FPDFAnnot_GetStringValue(annot, STAMP_KEY, ptr, size)));
+    if (about) use(annot, about, i);
+    m.FPDFPage_CloseAnnot(annot);
+  }
+}
+
+// Moves a stamp that stays as it is otherwise, and returns whether it could. A new one takes
+// more memory each time, because PDFium keeps the pictures of the old ones.
+function moveStamp(m, page, annot, about, stamp) {
+  if (writeStamp(about) !== writeStamp(readStamp(writeStamp(stamp)))) return false;
+  const mem = m.pdfium.wasmExports.malloc(16), { at, turn: [a, b, c, e] } = placer(m, page);
+  try {
+    if (!m.FPDFAnnot_GetRect(annot, mem)) return false;
+    const [l, t, r, bottom] = [0, 1, 2, 3].map((i) => m.pdfium.getValue(mem + i * 4, 'float')), across = r - l, up = t - bottom;
+    const isTurned = Math.abs(a) < Math.abs(b), [w, h] = isTurned ? [up, across] : [across, up], unit = Math.hypot(a, b);
+    if (Math.abs(h - stamp.h * unit) > 0.1 || (stamp.kind !== 'text' && Math.abs(w - stamp.w * unit) > 0.1)) return false;
+    // It goes right and down from here, on the page seen upright.
+    const [x1, y1] = at(stamp.x, stamp.y), x2 = x1 + Math.sign(a - c) * across, y2 = y1 + Math.sign(b - e) * up;
+    [Math.min(x1, x2), Math.max(y1, y2), Math.max(x1, x2), Math.min(y1, y2)].forEach((v, i) => m.pdfium.setValue(mem + i * 4, v, 'float'));
+    return !!m.FPDFAnnot_SetRect(annot, mem);
+  } finally { m.pdfium.wasmExports.free(mem); }
+}
+
+function addStamp(m, d, page, stamp) {
+  const heap = m.pdfium.wasmExports, { at, turn } = placer(m, page), [a, b, c, e] = turn;
+  const { name, kind, x, y, h, color, image } = stamp, isText = kind === 'text';
+  const annot = m.EPDFPage_CreateAnnot(page, ANNOT_STAMP); // an object of its own: some programs skip others
+  if (!annot) throw new Error('This could not be added to the page.');
+  const objects = [], mem = heap.malloc(16);
+  let { w } = stamp;
+  try {
+    if (image) {
+      const { width, height, alpha } = image, bitmap = m.FPDFBitmap_CreateEx(width, height, FORMAT_BGRA, 0, 0);
+      if (!bitmap) throw new Error('Not enough memory to add this.');
+      const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0, pixels = new Uint32Array(m.pdfium.HEAPU8.buffer, start, width * height);
+      const ink = (color[0] << 16) | (color[1] << 8) | color[2], own = image.pixels;
+      for (let i = 0; i < alpha.length; i++) pixels[i] = (alpha[i] << 24) | (own ? (own[i * 4] << 16) | (own[i * 4 + 1] << 8) | own[i * 4 + 2] : ink);
+      const picture = m.FPDFPageObj_NewImageObj(d.doc);
+      m.FPDFImageObj_SetBitmap(0, 0, picture, bitmap);
+      m.FPDFBitmap_Destroy(bitmap);
+      m.FPDFPageObj_Transform(picture, a * w, b * w, c * h, e * h, ...at(x, y + h));
+      objects.push(picture);
+    } else if (isText) {
+      d.font ??= m.FPDFText_LoadStandardFont(d.doc, 'Helvetica');
+      stamp.text.split('\n').forEach((line, i) => {
+        if (!line.trim()) return;
+        const text = m.FPDFPageObj_CreateTextObj(d.doc, d.font, stamp.size);
+        withUtf16(m, line, (ptr) => m.FPDFText_SetText(text, ptr));
+        // Other programs cut off what is outside the box, and letters can be a little wider there.
+        if (m.FPDFPageObj_GetBounds(text, mem, mem + 4, mem + 8, mem + 12)) w = Math.max(w, m.pdfium.getValue(mem + 8, 'float') + PAD * 2);
+        m.FPDFPageObj_Transform(text, a, b, c, e, ...at(x + PAD, y + PAD + (i * LINE + BASE) * stamp.size));
+        m.FPDFPageObj_SetFillColor(text, ...color, 255);
+        objects.push(text);
+      });
+    } else {
+      const unit = w / 1000, spot = (px, py) => at(x + px * unit, y + py * unit);
+      for (const stroke of stamp.strokes) {
+        let path = 0;
+        trace(stroke, (px, py) => { path = m.FPDFPageObj_CreateNewPath(...spot(px, py)); },
+          (x1, y1, x2, y2, x3, y3) => m.FPDFPath_BezierTo(path, ...spot(x1, y1), ...spot(x2, y2), ...spot(x3, y3)));
+        m.FPDFPath_SetDrawMode(path, 0, 1);
+        m.FPDFPageObj_SetStrokeColor(path, ...color, 255);
+        m.FPDFPageObj_SetStrokeWidth(path, stamp.pen * unit * Math.hypot(a, b));
+        m.FPDFPageObj_SetLineCap(path, 1); // round
+        m.FPDFPageObj_SetLineJoin(path, 1);
+        objects.push(path);
+      }
+    }
+    const [x1, y1] = at(x, y), [x2, y2] = at(x + w, y + h);
+    [Math.min(x1, x2), Math.max(y1, y2), Math.max(x1, x2), Math.min(y1, y2)].forEach((v, i) => m.pdfium.setValue(mem + i * 4, v, 'float'));
+    m.FPDFAnnot_SetRect(annot, mem);
+    m.FPDFAnnot_SetFlags(annot, PRINTED);
+    for (const [key, value] of [['NM', name], [STAMP_KEY, writeStamp(stamp)], ['Contents', isText ? stamp.text : '']]) {
+      withUtf16(m, value, (ptr) => m.FPDFAnnot_SetStringValue(annot, key, ptr));
+    }
+    for (const object of objects) if (!m.FPDFAnnot_AppendObject(annot, object)) throw new Error('This could not be added to the page.');
+  } finally {
+    heap.free(mem);
+    m.FPDFPage_CloseAnnot(annot);
+  }
+}
+
+// The ink of a picture that was added earlier.
+function stampImage(m, d, page, annot) {
+  const heap = m.pdfium.wasmExports, mem = heap.malloc(8), picture = m.FPDFAnnot_GetObject(annot, 0);
+  let bitmap = 0;
+  try {
+    if (!picture || m.FPDFPageObj_GetType(picture) !== OBJ_IMAGE || !m.FPDFImageObj_GetImagePixelSize(picture, mem, mem + 4)) return null;
+    const width = m.pdfium.getValue(mem, 'i32'), height = m.pdfium.getValue(mem + 4, 'i32');
+    if (width * height > 2e7) return null;
+    m.FPDFImageObj_SetMatrix(picture, width, 0, 0, height, 0, 0); // only in this loaded copy
+    bitmap = m.FPDFImageObj_GetRenderedBitmap(d.doc, page, picture);
+    if (!bitmap || m.FPDFBitmap_GetFormat(bitmap) !== FORMAT_BGRA || m.FPDFBitmap_GetWidth(bitmap) !== width || m.FPDFBitmap_GetHeight(bitmap) !== height) return null;
+    const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0, stride = m.FPDFBitmap_GetStride(bitmap), alpha = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) alpha[y * width + x] = m.pdfium.HEAPU8[start + y * stride + x * 4 + 3];
+    return { width, height, alpha };
+  } finally {
+    if (bitmap) m.FPDFBitmap_Destroy(bitmap);
+    heap.free(mem);
+  }
 }
 
 function drawGray(m, d, page, W, H) {
@@ -607,7 +748,7 @@ function shrink(k, w, h, at) {
 
 function rights(m, doc) {
   const flags = m.FPDF_GetDocPermissions(doc);
-  return { mayPrint: (flags & MAY_PRINT) !== 0, mayFill: (flags & (MAY_COMMENT | MAY_FILL)) !== 0 };
+  return { mayPrint: (flags & MAY_PRINT) !== 0, mayAdd: (flags & MAY_COMMENT) !== 0, mayFill: (flags & (MAY_COMMENT | MAY_FILL)) !== 0 };
 }
 
 const handlers = {
@@ -645,7 +786,8 @@ const handlers = {
     return { result: rights(m, d.doc) };
   },
 
-  async render(m, { id, index, width, height }) {
+  // `bare` leaves out what PDF View added, while the window shows that itself.
+  async render(m, { id, index, width, height, bare = false }) {
     const d = docs.get(id);
     if (!d) return { result: null };
     const page = m.FPDF_LoadPage(d.doc, index);
@@ -653,15 +795,32 @@ const handlers = {
     const bitmap = m.FPDFBitmap_CreateEx(width, height, FORMAT_BGRA, 0, 0);
     if (!bitmap) { m.FPDF_ClosePage(page); throw new Error('Not enough memory to show this page.'); }
     let image;
+    const shown = [];
+    const showAgain = () => {
+      for (const [i, flags] of shown.splice(0)) {
+        const annot = m.FPDFPage_GetAnnot(page, i);
+        m.FPDFAnnot_SetFlags(annot, flags);
+        m.FPDFPage_CloseAnnot(annot);
+      }
+    };
     try {
       m.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
       if (d.form) showForm(m, d, page);
+      if (bare) {
+        eachStamp(m, page, (annot, about, i) => {
+          if (about.kind === 'picture' && !stampImage(m, d, page, annot)) return; // the window has no box for it
+          shown.push([i, m.FPDFAnnot_GetFlags(annot)]);
+          m.FPDFAnnot_SetFlags(annot, HIDDEN);
+        });
+      }
       m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, RENDER_FLAGS);
+      showAgain();
       if (d.form) m.FPDF_FFLDraw(d.form, bitmap, page, 0, 0, width, height, 0, RENDER_FLAGS);
       const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0;
       const pixels = m.pdfium.HEAPU8.slice(start, start + width * height * 4);
       image = new ImageData(new Uint8ClampedArray(pixels.buffer), width, height);
     } finally {
+      showAgain(); // or they would be left out of the file as well
       if (d.form) m.FORM_OnBeforeClosePage(page, d.form);
       m.FPDFBitmap_Destroy(bitmap);
       m.FPDF_ClosePage(page);
@@ -845,6 +1004,68 @@ const handlers = {
     if (!result) throw new Error('This page could not be loaded.');
     for (const i of others.slice(LOADED_AT_ONCE)) withForm(m, d, i, (page) => redrawField(m, d, page, field));
     return { result };
+  },
+
+  // What PDF View added to a page, from bottom to top.
+  stamps(m, { id, index }) {
+    const d = docs.get(id), page = d && m.FPDF_LoadPage(d.doc, index);
+    if (!page) return { result: null };
+    const FINE = 20, found = [], names = new Set(), heap = m.pdfium.wasmExports, mem = heap.malloc(16);
+    const W = Math.round(m.FPDF_GetPageWidthF(page) * FINE), H = Math.round(m.FPDF_GetPageHeightF(page) * FINE), f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+    const seen = (x, y) => {
+      m.FPDF_PageToDevice(page, 0, 0, W, H, 0, x, y, mem, mem + 4);
+      return [m.pdfium.getValue(mem, 'i32') / FINE, m.pdfium.getValue(mem + 4, 'i32') / FINE];
+    };
+    eachStamp(m, page, (annot, about, i) => {
+      if (!m.FPDFAnnot_GetRect(annot, mem)) return;
+      const [l, t, r, b] = [f(0), f(1), f(2), f(3)], [x1, y1] = seen(l, t), [x2, y2] = seen(r, b);
+      const stamp = { ...about, name: nameOf(m, annot), x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+      if (about.kind === 'text') stamp.size *= stamp.h / about.h; // another program may have resized it
+      if (about.kind === 'picture' && !(stamp.image = stampImage(m, d, page, annot))) return;
+      if (!stamp.name || names.has(stamp.name)) { // copied by another program, perhaps
+        stamp.name = `pdf-view-${crypto.randomUUID()}`;
+        withUtf16(m, stamp.name, (ptr) => m.FPDFAnnot_SetStringValue(annot, 'NM', ptr));
+      }
+      names.add(stamp.name);
+      found.unshift(stamp);
+    });
+    heap.free(mem);
+    m.FPDF_ClosePage(page);
+    return { result: found };
+  },
+
+  // Adds something to a page, in place of what has the same name. Without `stamp`, it only
+  // takes that away. Returns { alsoOn }, the other pages that changed because they share one
+  // list of what's on them with this one.
+  setStamp(m, { id, index, name, stamp }) {
+    const d = docs.get(id);
+    if (!d) return { result: {} };
+    const page = m.FPDF_LoadPage(d.doc, index);
+    if (!page) throw new Error('This page could not be loaded.');
+    d.sharing ??= new Map();
+    try {
+      const older = [];
+      let isMoved = false;
+      eachStamp(m, page, (annot, about, i) => {
+        if (nameOf(m, annot) !== name) return;
+        if (stamp && !isMoved && d.sharing.has(index) && moveStamp(m, page, annot, about, stamp)) isMoved = true; else older.push(i);
+      });
+      const count = m.FPDFPage_GetAnnotCount(page), isNew = !d.sharing.has(index);
+      const counts = () => Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFPage_GetAnnotCountRaw(d.doc, i));
+      const before = isNew && counts();
+      try {
+        if (stamp && !isMoved) addStamp(m, d, page, stamp); // at the end, so the others keep their places
+        if (!stamp) for (const i of older.splice(0)) { m.FPDFPage_RemoveAnnot(page, i); d.leftovers = true; }
+        if (isNew) d.sharing.set(index, counts().flatMap((n, i) => (n !== before[i] && i !== index ? [i] : [])));
+      } catch (e) {
+        if (m.FPDFPage_GetAnnotCount(page) > count) m.FPDFPage_RemoveAnnot(page, count);
+        throw e;
+      }
+      for (const i of older) m.FPDFPage_RemoveAnnot(page, i);
+      d.edited = true;
+      if (older.length) d.leftovers = true;
+    } finally { m.FPDF_ClosePage(page); }
+    return { result: { alsoOn: d.sharing.get(index) } };
   },
 
   // Making a new PDF happens in a worker of its own: `append` once for each file, then

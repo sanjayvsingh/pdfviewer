@@ -39,7 +39,7 @@ button:disabled { opacity: .4; }
 #timing { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 
 #body { flex: 1; min-height: 0; display: flex; position: relative; }
-#view { flex: 1; min-width: 0; position: relative; }
+#view { flex: 1; min-width: 0; position: relative; isolation: isolate; /* so nothing in it covers the contents */ }
 #view.drop { outline: 3px solid var(--accent); outline-offset: -3px; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 15px; }
 #empty button { border-color: var(--line); background: var(--bar); }
@@ -71,11 +71,16 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 
 .icon-btn:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--accent); color: var(--on-accent); }
 .icon-btn:is([aria-pressed="true"], [aria-expanded="true"]):is(:hover, :active):enabled { background: var(--accent); }
-#clean-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
-#clean-bar label { display: inline-flex; align-items: center; gap: 6px; }
-#clean-bar select { font: inherit; padding: 3px 4px; }
+#clean-bar, #add-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
+#clean-bar label, #add-bar label { display: inline-flex; align-items: center; gap: 6px; }
+#clean-bar select, #add-bar select { font: inherit; padding: 3px 4px; }
 #clean-strength { width: 120px; accent-color: var(--accent); }
 #clean-bar .gap { flex: 1; }
+#add-bar { gap: 6px 8px; }
+#add-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 6px; color: var(--muted); }
+@media (max-width: 400px) { #add-hint { visibility: hidden; } }
+#add-bar button:not(.icon-btn) { border-color: var(--line); }
+#add-bar :not(.icon-btn)[aria-pressed="true"], #add-bar :not(.icon-btn)[aria-pressed="true"]:is(:hover, :active):enabled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 #clean-save, #clean-cancel { border-color: var(--line); }
 #clean-progress { color: var(--muted); font-variant-numeric: tabular-nums; }
 #clean-progress:empty { display: none; }
@@ -91,7 +96,7 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 /* Overlapping lines are one flat colour, because only the layer is see-through. */
 .selected { position: absolute; inset: 0; pointer-events: none; opacity: .35; }
 .selected div { position: absolute; background: #2f7bff; }
-#tabs, #toolbar, #find-bar, #clean-bar, #view, #text-menu { user-select: none; }
+#tabs, #toolbar, #find-bar, #clean-bar, #add-bar, #view, #text-menu { user-select: none; }
 #text-menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bar); color: var(--text); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
 #text-menu button { display: flex; justify-content: space-between; gap: 28px; width: 100%; padding: 6px 10px; }
 #text-menu kbd { font: inherit; color: var(--muted); }
@@ -115,6 +120,27 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 .fields .list { box-shadow: 0 0 0 1px rgb(37 99 235 / .5); }
 .fields .secret { -webkit-text-security: disc; }
 .fields .comb { font-family: Consolas, "Roboto Mono", monospace; padding-right: 0; overflow: hidden; }
+
+/* What PDF View added to the page. It covers the page while the bar to add things is open. */
+.stamps { position: absolute; z-index: 1; inset: 0; pointer-events: none; }
+.adding .stamps { pointer-events: auto; cursor: crosshair; }
+.adding .fields { visibility: hidden; }
+.stamp { position: absolute; touch-action: none; }
+.adding .stamp { cursor: move; }
+.stamp:focus-visible { outline: none; }
+.stamp canvas { position: absolute; width: 100%; height: 100%; }
+.stamp textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: calc(var(--pt) * 2px); border: 0; outline: 0; background: none; resize: none; overflow: hidden; white-space: pre; line-height: 1.2; font-family: Helvetica, Arial, "Liberation Sans", sans-serif; pointer-events: none; }
+.stamp.editing textarea { pointer-events: auto; cursor: text; user-select: text; }
+@media (hover: hover) { .adding .stamp:hover { box-shadow: 0 0 0 1px rgb(37 99 235 / .5); } }
+.adding .stamp.chosen { box-shadow: 0 0 0 1.5px #2563eb; }
+.stamp :is(.remove, .size) { display: none; }
+.adding .stamp.chosen :is(.remove, .size) { display: block; }
+.stamp .remove { position: absolute; top: -23px; right: -23px; width: 22px; height: 22px; padding: 0; border-radius: 50%; background: #2563eb; color: #fff; font-size: 11px; line-height: 20px; }
+.stamp .remove:is(:hover, :active):enabled { background: #1d4ed8; }
+.stamp .remove::before { content: ""; position: absolute; inset: calc(var(--finger, 0px) * -1) calc(var(--finger, 0px) * -1) 0 0; }
+.stamp .size { position: absolute; right: -9px; bottom: -9px; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: #2563eb; cursor: nwse-resize; }
+.stamp .size::before { content: ""; position: absolute; inset: -4px calc(-4px - var(--finger, 0px)) calc(-4px - var(--finger, 0px)) -4px; }
+
 .tab.changed .name::before { content: "● "; color: var(--accent); }
 
 #more { display: none; }
@@ -140,7 +166,7 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #contents-list [aria-current] { background: var(--hover); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
 /* No room for everything. The contents lie over the page and close once they've been used. */
 @media (max-width: 700px), (pointer: coarse) and (max-width: 860px), (pointer: coarse) and (max-device-height: 500px) {
-  #toolbar > :is(#share, #print, #zoom-out, #zoom-label, #zoom-in, #fit-width, #fit-page, #clean, #extract, #merge, #about, #timing, .gap) { display: none; }
+  #toolbar > :is(#share, #print, #zoom-out, #zoom-label, #zoom-in, #fit-width, #fit-page, #add, #clean, #extract, #merge, #about, #timing, .gap) { display: none; }
   #more { display: inline-flex; }
   #page-label { margin-left: auto; }
   #page-label span { display: none; }
@@ -163,10 +189,13 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
   .tab { min-width: 130px; }
   .tab .name { padding-block: 11px; }
   .tab .close { min-width: 40px; padding-block: 10px; margin-right: 0; font-size: 13px; }
-  #page, #find-text, #extract-pages, #password-text, #paper, #clean-mode { font-size: 16px; padding-block: 6px; }
+  #page, #find-text, #extract-pages, #password-text, #paper, #clean-mode, #add-bar select { font-size: 16px; padding-block: 6px; }
   #find-bar { padding: 2px 4px 2px 8px; }
   #find-status { font-size: 13px; }
-  .actions button, #merge-add, #notice button, #clean-bar button, #empty button { min-height: 44px; padding-inline: 16px; }
+  .actions button, #merge-add, #notice button, #clean-bar button, #add-bar button, #sign-tools button, #empty button { min-height: 44px; padding-inline: 16px; }
+  .stamp { --finger: 16px; }
+  .adding .stamp::before { content: ""; position: absolute; inset: -8px; } /* easier to hit */
+  #add-bar button { padding-inline: 12px; }
   .choice { padding: 10px 0; }
   .choice input, dialog input[type="checkbox"], #clean-original { width: 20px; height: 20px; }
   #merge-list li .grip { display: none; }
@@ -182,6 +211,20 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 #save-name, #save-status { overflow-wrap: anywhere; }
 #save-status:empty { display: none; }
 #save-dialog .actions { flex-wrap: wrap; }
+#sign-dialog { width: 480px; }
+#sign-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#sign-list:empty { display: none; }
+#sign-list > div { position: relative; }
+#sign-list .use { display: flex; align-items: center; justify-content: center; width: 128px; height: 56px; padding: 6px; border-color: var(--line); background: #fff; }
+#sign-list .use:is(:hover, :active):enabled { border-color: var(--accent); background: #eef4ff; }
+#sign-list canvas { max-width: 100%; max-height: 100%; }
+#sign-list .drop { position: absolute; top: 2px; right: 2px; min-width: 24px; min-height: 24px; padding: 0; color: #5f6368; font-size: 11px; }
+#sign-pad { display: block; width: 100%; height: 170px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: crosshair; touch-action: none; }
+#sign-tools { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); }
+#sign-tools span { flex: 1; }
+#sign-tools button { border-color: var(--line); color: var(--text); }
+#sign-status:empty { display: none; }
+#sign-dialog small { margin-left: 22px; }
 #password-text { -webkit-text-security: disc; }
 #password-text.shown { -webkit-text-security: none; }
 #password-status:empty { display: none; }

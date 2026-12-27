@@ -16,7 +16,7 @@
 <div id="notice" role="status" hidden><span id="notice-text"></span> <button id="notice-action" hidden></button> <button id="notice-close" aria-label="Dismiss">✕</button></div>
 <div id="tabs" role="tablist" aria-label="Open files" hidden></div>
 <!-- Icons: Font Awesome Free 7.3.1 "folder-open" (regular), "print", "floppy-disk", "magnifying-glass-minus", "magnifying-glass-plus",
-     "arrows-left-right-to-line", "expand", "eraser", "file-export", "layer-group", "grip-vertical", "magnifying-glass",
+     "arrows-left-right-to-line", "expand", "pen", "rotate-left", "eraser", "file-export", "layer-group", "grip-vertical", "magnifying-glass",
      "chevron-up", "chevron-down", "xmark" and "circle-info" (solid), CC BY 4.0, https://fontawesome.com/license/free
      and Material Icons "toc", "chevron_right", "share" and "more_vert", Apache 2.0, https://github.com/google/material-design-icons -->
 <div id="toolbar">
@@ -32,6 +32,7 @@
   <button id="fit-width" class="icon-btn" title="Fit width (Ctrl+0)" aria-label="Fit width" disabled><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M32 96C14.3 96 0 110.3 0 128L0 384c0 17.7 14.3 32 32 32s32-14.3 32-32l0-256c0-17.7-14.3-32-32-32zM390.6 342.6l64-64c12.5-12.5 12.5-32.8 0-45.3l-64-64c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l9.4 9.4-133.5 0 9.4-9.4c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-64 64c-6 6-9.4 14.1-9.4 22.6s3.4 16.6 9.4 22.6l64 64c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3l-9.4-9.4 133.5 0-9.4 9.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0zM576 128c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 256c0 17.7 14.3 32 32 32s32-14.3 32-32l0-256z"/></svg></button>
   <button id="fit-page" class="icon-btn" title="Fit whole page" aria-label="Fit whole page" disabled><svg viewBox="0 0 448 512" width="14" height="16" fill="currentColor" aria-hidden="true"><path d="M32 32C14.3 32 0 46.3 0 64l0 96c0 17.7 14.3 32 32 32s32-14.3 32-32l0-64 64 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L32 32zM64 352c0-17.7-14.3-32-32-32S0 334.3 0 352l0 96c0 17.7 14.3 32 32 32l96 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-64 0 0-64zM320 32c-17.7 0-32 14.3-32 32s14.3 32 32 32l64 0 0 64c0 17.7 14.3 32 32 32s32-14.3 32-32l0-96c0-17.7-14.3-32-32-32l-96 0zM448 352c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 64-64 0c-17.7 0-32 14.3-32 32s14.3 32 32 32l96 0c17.7 0 32-14.3 32-32l0-96z"/></svg></button>
   <span class="gap"></span>
+  <button id="add" class="icon-btn" title="Add text or a signature (Ctrl+T)" aria-label="Add text or signature" aria-pressed="false" disabled><svg viewBox="0 0 512 512" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M352.9 21.2L308 66.1 445.9 204 490.8 159.1C504.4 145.6 512 127.2 512 108s-7.6-37.6-21.2-51.1L455.1 21.2C441.6 7.6 423.2 0 404 0s-37.6 7.6-51.1 21.2zM274.1 100L58.9 315.1c-10.7 10.7-18.5 24.1-22.6 38.7L.9 481.6c-2.3 8.3 0 17.3 6.2 23.4s15.1 8.5 23.4 6.2l127.8-35.5c14.6-4.1 27.9-11.8 38.7-22.6L412 237.9 274.1 100z"/></svg></button>
   <button id="clean" class="icon-btn" title="Remove background" aria-label="Remove background" aria-pressed="false" disabled><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M178.5 416l123 0 65.3-65.3-173.5-173.5-126.7 126.7 112 112zM224 480l-45.5 0c-17 0-33.3-6.7-45.3-18.7L17 345C6.1 334.1 0 319.4 0 304s6.1-30.1 17-41L263 17C273.9 6.1 288.6 0 304 0s30.1 6.1 41 17L527 199c10.9 10.9 17 25.6 17 41s-6.1 30.1-17 41l-135 135 120 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-288 0z"/></svg></button>
   <button id="extract" class="icon-btn" title="Extract pages (Ctrl+E)" aria-label="Extract pages" disabled><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M96.5 0c-35.3 0-64 28.7-64 64l0 384c0 35.3 28.7 64 64 64l256 0c35.3 0 64-28.7 64-64l0-96 78.1 0-31 31c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l72-72c9.4-9.4 9.4-24.6 0-33.9l-72-72c-9.4-9.4-24.6-9.4-33.9 0s-9.4 24.6 0 33.9l31 31-78.1 0 0-133.5c0-17-6.7-33.3-18.7-45.3L291.2 18.7C279.2 6.7 263 0 246 0L96.5 0zM358 176l-93.5 0c-13.3 0-24-10.7-24-24L240.5 58.5 358 176zM224.5 328c0-13.3 10.7-24 24-24l104 0 0 48-104 0c-13.3 0-24-10.7-24-24z"/></svg></button>
   <button id="merge" class="icon-btn" title="Merge files (Ctrl+M)" aria-label="Merge files"><svg viewBox="0 0 512 512" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M232.5 5.2c14.9-6.9 32.1-6.9 47 0l218.6 101c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 149.8C5.4 145.8 0 137.3 0 128s5.4-17.9 13.9-21.8L232.5 5.2zM48.1 218.4l164.3 75.9c27.7 12.8 59.6 12.8 87.3 0l164.3-75.9 34.1 15.8c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 277.8C5.4 273.8 0 265.3 0 256s5.4-17.9 13.9-21.8l34.1-15.8zM13.9 362.2l34.1-15.8 164.3 75.9c27.7 12.8 59.6 12.8 87.3 0l164.3-75.9 34.1 15.8c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L13.9 405.8C5.4 401.8 0 393.3 0 384s5.4-17.9 13.9-21.8z"/></svg></button>
@@ -51,6 +52,16 @@
   <span id="find-status" role="status"></span>
   <span class="gap"></span>
   <button id="find-close" class="icon-btn" title="Close (Esc)" aria-label="Close search"><svg viewBox="0 0 384 512" width="11" height="14" fill="currentColor" aria-hidden="true"><path d="M55.1 73.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L147.2 256 9.9 393.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192.5 301.3 329.9 438.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.8 256 375.1 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192.5 210.7 55.1 73.4z"/></svg></button>
+</div>
+<div id="add-bar" role="group" aria-label="Add text or signature" hidden>
+  <button id="add-text" aria-pressed="true">Text</button>
+  <button id="add-tick" aria-pressed="false">✓ Tick</button>
+  <button id="add-sign">Signature…</button>
+  <label>Size <select id="add-size"><option>8</option><option>9</option><option>10</option><option>11</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option><option>28</option><option>36</option><option>48</option></select></label>
+  <label>Color <select id="add-color"><option value="0,0,0">Black</option><option value="0,51,160">Blue</option><option value="200,0,0">Red</option></select></label>
+  <button id="add-undo" class="icon-btn" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 512 512" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M24 192l144 0c9.7 0 18.5-5.8 22.2-14.8s1.7-19.3-5.2-26.2l-46.7-46.7c75.3-58.6 184.3-53.3 253.5 15.9 75 75 75 196.5 0 271.5s-196.5 75-271.5 0c-10.2-10.2-19-21.3-26.4-33-9.5-14.9-29.3-19.3-44.2-9.8s-19.3 29.3-9.8 44.2C49.7 408.7 61.4 423.5 75 437 175 537 337 537 437 437S537 175 437 75C342.8-19.3 193.3-24.7 92.7 58.8L41 7C34.1 .2 23.8-1.9 14.8 1.8S0 14.3 0 24L0 168c0 13.3 10.7 24 24 24z"/></svg></button>
+  <span id="add-hint"></span>
+  <button id="add-done">Done</button>
 </div>
 <div id="clean-bar" role="group" aria-label="Remove background" hidden>
   <label title="Text turns everything black and white. Keep photos leaves pictures in gray.">Keep <select id="clean-mode"><option value="text">Text only</option><option value="photos">Text and photos</option></select></label>
@@ -93,6 +104,16 @@
     <p id="password-status" role="status"></p>
     <div class="actions"><button type="button" id="password-cancel">Cancel</button><button id="password-go" class="primary">Continue</button></div>
   </form>
+</dialog>
+
+<dialog id="sign-dialog" aria-labelledby="sign-title">
+  <h1 id="sign-title">Signature</h1>
+  <div id="sign-list"></div>
+  <canvas id="sign-pad" tabindex="0" role="img" aria-label="Sign here"></canvas>
+  <div id="sign-tools"><span>Sign above</span><button id="sign-photo">Use a photo…</button><button id="sign-clear" disabled>Clear</button></div>
+  <p id="sign-status" role="status"></p>
+  <p><label><input id="sign-keep" type="checkbox" checked> Keep it for next time<small>Only on this device. PDF View never sends it anywhere.</small></label></p>
+  <div class="actions"><button id="sign-cancel">Cancel</button><button id="sign-go" class="primary" disabled>Add signature</button></div>
 </dialog>
 
 <dialog id="save-dialog" aria-labelledby="save-title">

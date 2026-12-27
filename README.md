@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text and signatures, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -22,9 +22,9 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Password-protected files | Working |
 | Phones: layout, touch, opening shared files | Working |
 | Fill in forms and save them | Working |
-| Add text and signatures to any page | Planned |
+| Add text and signatures to any page | Working |
 
-Editing the text of a PDF, annotations and OCR are deliberately left out.
+Changing the text a PDF already has, comments and OCR are deliberately left out.
 
 ## Install
 
@@ -59,7 +59,10 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 |---|---|
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
-| `Ctrl+S` | Save a filled-in form |
+| `Ctrl+T` | Add text or a signature |
+| `Ctrl+Z` / `Ctrl+Y`, while adding | Undo / redo |
+| Arrow keys, on something you added | Move it a little, or more with `Shift` |
+| `Ctrl+S` | Save what you filled in or added |
 | `Ctrl+Shift+S` | Save it, and choose again where to |
 | `Tab` / `Shift+Tab` | Next / previous field of a form |
 | `Ctrl+B` | Show or hide the contents |
@@ -71,7 +74,7 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 | `Ctrl+C` | Copy the selected text |
 | `Ctrl+A` | Select all the text in the file |
 | `Ctrl+V` | Open PDF files copied in File Explorer |
-| `Esc` | Close search, clear the selection, or leave a field as it was |
+| `Esc` | Close search, clear the selection, stop adding, or leave a field as it was |
 | `Ctrl+W`, or middle-click a tab | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
@@ -84,6 +87,7 @@ Pages fill the width of the screen. Buttons that don't fit in the toolbar are in
 - **Zoom:** pinch with two fingers, or tap twice to zoom in and out again.
 - **Select text:** hold a finger on a word, then drag the blue dots to select more. **Copy** and **Select all** appear beside it.
 - **Forms:** tap a field to type in it. The page zooms in, and **Next** on the keyboard goes to the next field. Saving puts a copy in the phone's downloads.
+- **Text and signatures:** **⋮ > Add text or signature**. Tap to place text, drag things with a finger, and sign with your finger.
 - **Contents:** the list lies over the page, and closes once you pick a section or press Back.
 - **Share:** **⋮ > Share** sends the file to another app.
 - **Print:** Android prints from its sharing window. Pick the paper size in PDF View, then choose **Print** there.
@@ -109,7 +113,26 @@ Press `Ctrl+S` or click the disk to save. The first time, you can save it in the
 - **Signed files** can be filled in, but other programs will show that they were changed after signing.
 - **Passwords** stay on the file. If its author has turned off filling in the form, PDF View asks for the author's password first.
 
-This only works for PDFs that have real form fields. A form that is just a scan or a printout has none.
+This only works for PDFs that have real form fields. For a form that is just a scan or a printout, add text and ticks yourself, as below.
+
+### Add text and signatures
+
+Press `Ctrl+T` or click the pencil. A bar opens under the toolbar:
+
+- **Text:** click on the page and type. `Enter` starts a new line.
+- **Tick:** click where the tick goes.
+- **Signature:** draw one with the mouse, a pen or a finger, or use a photo of your signature on white paper. PDF View takes out the paper and leaves the ink.
+
+Drag something to move it, and click text again to change it. The dot at the corner of a signature changes its size. **Size** and **Color** change what is selected, and otherwise what you add next. Click **Done** when you are ready.
+
+Save as you would a form. The page itself isn't changed, because what you add lies on top of it, as a stamp does. So you can open the file in PDF View again later, and move, change or remove it. Printing, extracting, merging and sharing include it.
+
+- **Signatures are pictures of your handwriting.** They aren't digital signatures, which prove who signed and that nothing changed since.
+- **Signatures you keep** stay in this browser on this device, and are never sent anywhere. Anyone who uses PDF View on it can use them. Clear **Keep it for next time** if you share the device, or click the ✕ on one to forget it.
+- **Find** doesn't look in the text you add.
+- **Anyone can remove it.** Another PDF editor can move or delete what you added. To prevent that, print the file to a new PDF.
+- **Digitally signed files:** other programs will show that they were changed after signing. What you saved in such a file and removed later stays in its history.
+- **Passwords** stay on the file. If its author has turned off adding things, PDF View asks for the author's password first.
 
 ### Contents
 
@@ -220,6 +243,8 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
 | `app/forms.js` | The boxes that lie over a form's fields |
+| `app/add.js`, `app/stamps.js` | Adding text, ticks and signatures |
+| `app/signature.js` | The signature window, and taking ink from a photo |
 | `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied, and tidies up filled-in forms |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy, and takes in files shared on a phone |
