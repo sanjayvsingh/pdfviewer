@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -21,9 +21,10 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Merge several PDFs into one | Working |
 | Password-protected files | Working |
 | Phones: layout, touch, opening shared files | Working |
-| Fill in forms | Planned |
+| Fill in forms and save them | Working |
+| Add text and signatures to any page | Planned |
 
-Editing, annotations, signatures and OCR are deliberately left out.
+Editing the text of a PDF, annotations and OCR are deliberately left out.
 
 ## Install
 
@@ -58,6 +59,9 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 |---|---|
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
+| `Ctrl+S` | Save a filled-in form |
+| `Ctrl+Shift+S` | Save it, and choose again where to |
+| `Tab` / `Shift+Tab` | Next / previous field of a form |
 | `Ctrl+B` | Show or hide the contents |
 | Arrow keys, in the contents | Up and down the list, or show (`→`) and hide (`←`) subheadings |
 | `Ctrl+F` | Find text |
@@ -67,7 +71,7 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 | `Ctrl+C` | Copy the selected text |
 | `Ctrl+A` | Select all the text in the file |
 | `Ctrl+V` | Open PDF files copied in File Explorer |
-| `Esc` | Close search, or clear the selection |
+| `Esc` | Close search, clear the selection, or leave a field as it was |
 | `Ctrl+W`, or middle-click a tab | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
@@ -79,6 +83,7 @@ Pages fill the width of the screen. Buttons that don't fit in the toolbar are in
 
 - **Zoom:** pinch with two fingers, or tap twice to zoom in and out again.
 - **Select text:** hold a finger on a word, then drag the blue dots to select more. **Copy** and **Select all** appear beside it.
+- **Forms:** tap a field to type in it. The page zooms in, and **Next** on the keyboard goes to the next field. Saving puts a copy in the phone's downloads.
 - **Contents:** the list lies over the page, and closes once you pick a section or press Back.
 - **Share:** **⋮ > Share** sends the file to another app.
 - **Print:** Android prints from its sharing window. Pick the paper size in PDF View, then choose **Print** there.
@@ -88,9 +93,23 @@ Pages fill the width of the screen. Buttons that don't fit in the toolbar are in
 
 PDF View asks for the password when you open a protected file. It tries a password that worked on other files you open later, so a set of statements that share one only asks once. Passwords are kept in memory until you close the window, and never saved.
 
-New files made from a protected one, by extracting, merging or saving a clean copy, open without a password, and don't keep its author's restrictions. The original stays protected.
+New files made from a protected one, by extracting, merging or saving a clean copy, open without a password (a filled-in form keeps it), and don't keep its author's restrictions. The original stays protected.
 
 If a file's author has turned off printing, PDF View asks for the author's password before printing it.
+
+### Fill in forms
+
+Fields you can fill in are tinted blue. Click one and type, tick boxes, or pick from lists. `Tab` goes to the next field, also on the next page. The page shows what you filled in the way it will print. Printing, extracting, merging and sharing include it, even before you save.
+
+Press `Ctrl+S` or click the disk to save. The first time, you can save it in the file itself or as a new file. After that, `Ctrl+S` saves to the same place. A dot on the tab means there are changes that aren't saved, and PDF View asks before you close it. The fields stay fields, so you can go on filling them in later, here or in another program.
+
+- **Totals aren't worked out.** Some forms do sums by themselves in Adobe Reader. PDF View says so, and lets you type in those fields.
+- **Letters:** English and Western European letters work. Others, such as ż, Greek or Chinese, are stored but left blank on the page. PDF View tells you when this happens, and when text is too long for its field.
+- **Buttons** in forms, such as Submit and Reset, do nothing.
+- **Signed files** can be filled in, but other programs will show that they were changed after signing.
+- **Passwords** stay on the file. If its author has turned off filling in the form, PDF View asks for the author's password first.
+
+This only works for PDFs that have real form fields. A form that is just a scan or a printout has none.
 
 ### Contents
 
@@ -193,14 +212,15 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `.github/workflows/release.yml` | Puts a release on the website |
 | `update.cmd`, `server.mjs` | Install a test copy from this folder |
 | `app/index.html`, `app/style.css` | The window |
-| `app/main.js` | Tabs, passwords, scrolling, zoom, selecting, printing, extracting, merging |
+| `app/main.js` | Tabs, passwords, scrolling, zoom, selecting, forms, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
 | `app/headings.js` | Works out headings from how text looks |
 | `app/find-text.js` | Text matching for search |
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
-| `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied |
+| `app/forms.js` | The boxes that lie over a form's fields |
+| `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied, and tidies up filled-in forms |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy, and takes in files shared on a phone |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |

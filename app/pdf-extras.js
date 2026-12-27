@@ -5,7 +5,9 @@
 // deletes them. PDFium does copy anything a page points to, though. So before copying,
 // `attach` hangs these things on the pages under names of our own, and afterwards
 // `restore` moves them to where they belong. Both work by adding an update to the end
-// of a file that PDFium has just written, which has a plain layout.
+// of a file that PDFium has just written, which has a plain layout. So do `tidyForm`,
+// which puts right what PDFium leaves in a filled-in form, and `addFilled`, which looks
+// after signed ones.
 
 const LAYERS_NOTE = '/PdfViewLayers', ANNOTS_NOTE = '/PdfViewAnnots';
 const NOT_ON_SCREEN = 2 | 32; // field flags: hidden | no view
@@ -85,11 +87,12 @@ class Reader {
 const print = (v) => (v instanceof Map ? `<<${[...v].map(([k, x]) => `${k} ${print(x)}`).join(' ')}>>`
   : Array.isArray(v) ? `[${v.map(print).join(' ')}]` : v.ref !== undefined ? `${v.ref} 0 R` : v);
 
-function open(bytes) {
-  const tail = Math.max(0, bytes.length - 2048);
-  const start = +/startxref\s+(\d+)\s+%%EOF\s*$/.exec(chars(bytes.subarray(tail)))[1];
-  const reader = new Reader(bytes, start), offsets = new Map();
-  reader.word(); // xref
+// One byte for each character, as it was read.
+const toBytes = (text) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+
+// Reads the table of where objects are, up to what comes after it.
+function readTable(reader) {
+  const offsets = new Map();
   let word;
   while ((word = reader.word()) !== 'trailer') {
     for (let n = +word, end = n + +reader.word(); n < end; n++) {
@@ -98,7 +101,15 @@ function open(bytes) {
       if (reader.word() === 'n') offsets.set(n, offset);
     }
   }
-  const trailer = reader.value();
+  return offsets;
+}
+
+function open(bytes) {
+  const tail = Math.max(0, bytes.length - 2048);
+  const start = +/startxref\s+(\d+)\s+%%EOF\s*$/.exec(chars(bytes.subarray(tail)))[1];
+  const reader = new Reader(bytes, start);
+  reader.word(); // xref
+  const offsets = readTable(reader), trailer = reader.value();
   const read = (n) => {
     if (!offsets.has(n)) throw new Error('it has an unusual structure, so its layers or form can\'t be kept.');
     const r = new Reader(bytes, offsets.get(n));
@@ -107,7 +118,7 @@ function open(bytes) {
   };
   const follow = (v) => (v?.ref !== undefined ? (offsets.has(v.ref) ? read(v.ref) : undefined) : v);
   const list = (v) => { const l = follow(v); return Array.isArray(l) ? l : []; };
-  return { bytes, start, trailer, read, follow, list };
+  return { bytes, start, trailer, offsets, read, follow, list };
 }
 
 // The parts to add to the end of the file so that these objects replace the old ones.
@@ -118,8 +129,7 @@ function update({ bytes, start, trailer }, objects) {
     text += `${n} 0 obj\n${print(value)}\nendobj\n`;
   }
   const end = new Map(trailer).set('/Prev', String(start));
-  const all = `${text}${table}trailer\n${print(end)}\nstartxref\n${bytes.length + text.length}\n%%EOF\n`;
-  return Uint8Array.from(all, (c) => c.charCodeAt(0)); // one byte a character, as it was read
+  return toBytes(`${text}${table}trailer\n${print(end)}\nstartxref\n${bytes.length + text.length}\n%%EOF\n`);
 }
 
 export const LAYERS = '/OCProperties';
@@ -209,4 +219,90 @@ export function restore(bytes, pages) {
     changed.set(root, file.read(root).set(LAYERS, new Map([['/OCGs', all], ['/D', settings]])));
   }
   return changed.size ? update(file, changed) : null;
+}
+
+// Finds what has to change in a filled-in file, as a Map of objects by number. pages are
+// object numbers.
+//
+// Some forms hold everything a second time, in a format called XFA. That copy still has the
+// old values, and Adobe Reader would show those. It also locks a form whose permission to be
+// filled in, a kind of signature, no longer matches. And PDFium writes the state of tick
+// boxes that had no looks of their own as text, which other programs can't read.
+function untidy(file, pages, isSigned) {
+  const { follow, list } = file, changed = new Map();
+  const rootAt = file.trailer.get('/Root').ref, root = file.read(rootAt), form = root.get('/AcroForm'), fields = follow(form);
+  if (fields instanceof Map && fields.delete('/XFA')) {
+    if (form.ref !== undefined) changed.set(form.ref, fields); else changed.set(rootAt, root);
+  }
+  const rights = follow(root.get('/Perms'));
+  if (rights instanceof Map) {
+    // What the author of a signed file allows is there too, and stays.
+    const others = isSigned ? [...rights].filter(([key]) => !key.startsWith('/UR')) : [];
+    if (others.length) root.set('/Perms', new Map(others)); else root.delete('/Perms');
+    if (others.length < rights.size) changed.set(rootAt, root);
+  }
+  for (const n of pages) {
+    if (!file.offsets.has(n)) continue; // missing from a damaged file
+    const page = file.read(n), annots = list(page.get('/Annots'));
+    for (const item of annots) {
+      const annot = follow(item), state = annot instanceof Map ? follow(annot.get('/AS')) : undefined;
+      if (typeof state !== 'string' || state.startsWith('/')) continue;
+      annot.set('/AS', '/Off');
+      if (item.ref !== undefined) changed.set(item.ref, annot); else changed.set(n, page.set('/Annots', annots));
+    }
+  }
+  return changed;
+}
+
+// Returns what to add to a filled-in file, or null if nothing needs to change.
+export function tidyForm(bytes, pages) {
+  const file = open(bytes), changed = untidy(file, pages, false);
+  return changed.size ? update(file, changed) : null;
+}
+
+// The objects of a file that PDFium has written, by number, as they are in the file.
+function objectsOf({ bytes, start, offsets }) {
+  const inOrder = [...offsets].sort((a, b) => a[1] - b[1]);
+  return new Map(inOrder.map(([n, at], i) => [n, bytes.subarray(at, inOrder[i + 1]?.[1] ?? start)]));
+}
+
+const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+// Returns what to add to a signed file so that it's filled in, leaving what was signed as it
+// was. PDFium can do this itself, but other programs can't read all of what it makes.
+// `before` and `after` are the file without and with what was filled in, both written by
+// PDFium without a password. `filled` is like `after`, but with the password.
+export function addFilled(original, before, after, filled, pages) {
+  const old = objectsOf(open(before)), last = open(filled), all = objectsOf(last), tidied = untidy(last, pages, true);
+  const objects = new Map();
+  for (const [n, data] of objectsOf(open(after))) if (!old.has(n) || !same(old.get(n), data)) objects.set(n, all.get(n));
+  for (const [n, value] of tidied) objects.set(n, toBytes(`${n} 0 obj\n${print(value)}\nendobj\n`));
+
+  const end = chars(original.subarray(Math.max(0, original.length - 2048)));
+  const start = +[...end.matchAll(/startxref\s+(\d+)/g)].at(-1)[1], reader = new Reader(original, start);
+  const isTable = reader.word() === 'xref';
+  if (isTable) readTable(reader); else { reader.word(); reader.word(); } // n 0 obj
+  const trailer = reader.value(), kept = ['/Root', '/Info', '/ID', '/Encrypt'].filter((key) => trailer.has(key));
+  if (trailer.get('/Root').ref !== last.trailer.get('/Root').ref) throw new Error('its parts are numbered differently.');
+
+  const parts = [toBytes('\n')], places = [];
+  let at = original.length + 1;
+  for (const [n, data] of [...objects].sort((a, b) => a[0] - b[0])) {
+    places.push([n, at]);
+    parts.push(data, toBytes('\n'));
+    at += data.length + 1;
+  }
+  const size = Math.max(+trailer.get('/Size'), ...objects.keys(), 0) + 1;
+  const about = new Map([['/Size', String(isTable ? size : size + 1)], ...kept.map((key) => [key, trailer.get(key)]), ['/Prev', String(start)]]);
+  if (isTable) {
+    parts.push(toBytes(`xref\n${places.map(([n, p]) => `${n} 1\n${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer\n${print(about)}\n`));
+  } else {
+    // A file has to go on with the kind of table it has: here, one that is an object itself.
+    places.push([size, at]);
+    const rows = Uint8Array.from(places.flatMap(([, p]) => [1, p >>> 24, (p >>> 16) & 255, (p >>> 8) & 255, p & 255, 0]));
+    about.set('/Type', '/XRef').set('/W', ['1', '4', '1']).set('/Index', places.flatMap(([n]) => [String(n), '1'])).set('/Length', String(rows.length));
+    parts.push(toBytes(`${size} 0 obj\n${print(about)}\nstream\n`), rows, toBytes('\nendstream\nendobj\n'));
+  }
+  parts.push(toBytes(`startxref\n${at}\n%%EOF\n`));
+  return parts;
 }

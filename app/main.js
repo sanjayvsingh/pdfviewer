@@ -2,6 +2,7 @@ import { writePdf } from './pdf-writer.js';
 import { arrange, hit, unitAt, highlight, ends } from './select-text.js';
 import { parsePages } from './page-list.js';
 import { dropTitle } from './headings.js';
+import { makeField, makeLocked, readField, showField, lettersMissing } from './forms.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -49,7 +50,11 @@ function startEngine(onCrash) {
 const { call: engine } = startEngine((e) => notice(`The PDF engine stopped: ${e.message}. Close and reopen PDF View.`));
 
 // ---------- notices ----------
-function notice(text, action) {
+// Files with changes that aren't saved, but that didn't open again. Every notice offers them.
+const unsaved = new Set();
+const openUnsaved = { label: 'Open unsaved file', run: () => { $('notice').hidden = true; openItems([...unsaved]); } };
+
+function notice(text, action = unsaved.size ? openUnsaved : undefined) {
   $('notice-text').textContent = text;
   $('notice-action').hidden = !action;
   $('notice-action').textContent = '';
@@ -76,10 +81,14 @@ function openItems(items, startedAt = performance.now()) {
       const before = docs.length;
       try {
         await openOne(item, startedAt);
-        if (item.page && docs.length > before) goToPage(item.page);
+        if (docs.length > before && item.page) goToPage(item.page);
+        if (docs.length > before && item.changed) setChanged(active, true);
       } catch (e) { failed.push(`${item.handle?.name ?? item.file?.name}: ${e.message}`); }
-      toOpen.delete(item);
+      // Changes made before a share reloaded the window are only here, so they're not let go.
+      if (item.changed && docs.length === before) unsaved.add(item);
+      else { toOpen.delete(item); unsaved.delete(item); }
     }
+    for (const { file } of unsaved) failed.push(`${file.name} has changes that aren't saved yet, but it isn't open.`);
     if (failed.length) notice(failed.join('  '));
   }).finally(() => { waitingToOpen--; });
   return opening;
@@ -96,7 +105,7 @@ async function openOne({ file, handle }, startedAt) {
   const id = nextDoc++;
   const opened = await openInEngine(file.name, id, buffer);
   if (!opened) return; // no password given
-  const { count, sizes, title, mayPrint, hasPassword } = opened;
+  const { count, sizes, title, isForm, mayPrint, mayFill, hasPassword } = opened;
   startedAt = Math.max(startedAt, lastAsked); // don't count typing a password, for this file or one before it
 
   const scroller = document.createElement('div');
@@ -106,7 +115,8 @@ async function openOne({ file, handle }, startedAt) {
   sheet.className = 'sheet';
   scroller.append(sheet);
   const doc = {
-    id, name: file.name, title, file, handle, count, sizes, mayPrint, hasPassword, scroller, sheet,
+    id, name: file.name, title, file, handle, count, sizes, isForm, mayPrint, mayFill, hasPassword, scroller, sheet,
+    changed: false, edits: 0, redraw: { all: 0, pages: new Map() },
     fit: isTouch ? 'width' : 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
   };
@@ -123,6 +133,9 @@ async function openOne({ file, handle }, startedAt) {
   addTab(doc);
   view.append(scroller);
   activate(doc);
+  if (isForm) {
+    engine('form', { id }).then((form) => { doc.form = form; }).catch(() => {});
+  }
 }
 
 // Opens a file in the engine, asking for its password if it needs one. Returns null if none
@@ -160,7 +173,7 @@ async function unlock(name, id, buffer, wanted) {
 }
 
 // Asks until `attempt` returns something, and returns that, or null if cancelled. If it
-// works after all once cancelled, `undo` is called.
+// works after all once cancelled, `undo` is called with that.
 function askPassword(text, attempt, undo) {
   const dialog = $('password-dialog'), input = $('password-text'), status = $('password-status'), go = $('password-go');
   let opened = null, error = null, closed = false;
@@ -174,7 +187,7 @@ function askPassword(text, attempt, undo) {
     go.disabled = true;
     const result = await attempt(input.value).catch((err) => { error = err; return null; });
     if (closed) { // cancelled in the meantime
-      if (result) undo();
+      if (result) undo(result);
       return;
     }
     go.disabled = false;
@@ -234,12 +247,14 @@ async function openShared(at, sent) {
     const cache = await caches.open(keptIn), kept = await Promise.all((await cache.keys()).map((key) => cache.match(key)));
     for (const r of kept) {
       const name = decodeURIComponent(r.headers.get('X-Name')) || 'Shared.pdf';
-      items.push({ file: new File([await r.arrayBuffer()], name, { type: 'application/pdf' }), page: +r.headers.get('X-Page') });
+      items.push({
+        file: new File([await r.arrayBuffer()], name, { type: 'application/pdf' }), page: +r.headers.get('X-Page'), changed: r.headers.has('X-Changed'),
+      });
     }
   } catch { /* counted below */ } finally { await caches.delete(keptIn).catch(() => {}); }
   try {
     await openItems(items, 0);
-    const failed = $('notice').hidden || !$('notice-action').hidden ? '' : `${$('notice-text').textContent}  `;
+    const failed = $('notice').hidden || !($('notice-action').hidden || unsaved.size) ? '' : `${$('notice-text').textContent}  `;
     if (!items.length) notice("The shared file didn't arrive. Try sharing it again, or download it and open it from here.");
     else if (items.length < sent) notice(`${failed}${sent - items.length} of ${sent} files didn't arrive. The phone may be low on storage.`);
   } finally { waitingToOpen--; }
@@ -249,14 +264,16 @@ async function openShared(at, sent) {
 // such as one waiting for its password.
 const filesToKeep = () => (inWindow ? docs.length + toOpen.size : 0);
 async function keepOpenFiles(keepIn) {
+  storeTyped();
   const cache = await caches.open(keepIn), shown = active;
   const files = docs.map((d) => ({
-    name: d.name, page: (d === shown ? visiblePage() : d.place?.page ?? 0) + 1, read: async () => (await engine('bytes', { id: d.id })).buffer,
+    name: d.name, page: (d === shown ? visiblePage() : d.place?.page ?? 0) + 1, changed: d.changed, read: async () => (await fileOf(d.id)).buffer,
   }));
-  for (const { file, handle, page = 0 } of toOpen) files.push({ name: (file ?? handle).name, page, read: async () => file ?? handle.getFile() });
-  for (const [i, { name, page, read }] of files.entries()) {
+  for (const { file, handle, page = 0, changed } of toOpen) files.push({ name: (file ?? handle).name, page, changed, read: async () => file ?? handle.getFile() });
+  for (const [i, { name, page, changed, read }] of files.entries()) {
+    const headers = { 'X-Name': encodeURIComponent(name), 'X-Page': String(page), ...(changed && { 'X-Changed': 'yes' }) };
     try {
-      await cache.put(new URL(`open/${i}`, location.href), new Response(await read(), { headers: { 'X-Name': encodeURIComponent(name), 'X-Page': String(page) } }));
+      await cache.put(new URL(`open/${i}`, location.href), new Response(await read(), { headers }));
     } catch { /* the new page says how many are missing */ }
   }
 }
@@ -288,9 +305,11 @@ addEventListener('drop', (e) => {
   view.classList.remove('drop');
   takeFiles(e.dataTransfer);
 });
-// Files copied in Explorer can be pasted. Text goes to the box being typed in, as usual.
+// Files copied in Explorer can be pasted. Text goes to the box being typed in, as usual, also
+// if it comes with a picture of itself, as from Excel.
 addEventListener('paste', (e) => {
-  if (!e.clipboardData.files.length || document.querySelector('dialog[open]')) return;
+  const { target, clipboardData } = e, isTyping = target.matches?.('input, textarea') && clipboardData.types.includes('text/plain');
+  if (isTyping || !clipboardData.files.length || document.querySelector('dialog[open]')) return;
   e.preventDefault();
   takeFiles(e.clipboardData);
 });
@@ -309,6 +328,12 @@ async function takeFiles(transfer) {
 
 // ---------- saving new files ----------
 const baseName = (name) => name.replace(/\.pdf$/i, '');
+
+// An open file as it is now, with what was filled in: { buffer, password }.
+function fileOf(id) {
+  storeTyped();
+  return engine('bytes', { id });
+}
 
 // Chrome empties a file that already exists as soon as it is chosen in the save window. If
 // that is an open file, its tab has what to put back, unless it changed on the disk since.
@@ -339,15 +364,17 @@ async function chooseSave(suggestedName, inUse) {
   for (const d of inUse) {
     if (!d.handle || !await d.handle.isSameEntry(target)) continue;
     let older = false;
+    const { newer } = d;
     if (!(await target.getFile()).size) {
       try {
         older = !!d.newer && !d.newer.bytes;
-        await write(target, new Blob([d.newer?.bytes ?? (await engine('bytes', { id: d.id })).buffer]));
+        await write(target, new Blob([d.newer?.bytes ?? d.saved ?? (await engine('bytes', { id: d.id, original: true })).buffer]));
       } catch (e) {
         throw new Error(`${target.name} is open here, and Chrome emptied it when you chose it. Putting it back failed (${e.message}). Don't close anything: choose the same file again to retry.`);
       }
     }
     d.newer = null;
+    if (!newer) d.file = await target.getFile(); // the same, but with a new date
     throw new Error(older
       ? `${target.name} is open here, and Chrome emptied it when you chose it. It had changed since you opened it, and only the version you opened could be put back.`
       : `${target.name} is open here, so it was left as it was. Choose a different name.`);
@@ -376,22 +403,24 @@ function download(name, blob) {
 
 // Makes a new file, then asks where to put it, in that order: until it is ready, nothing
 // on the disk is touched, so cancelling or failing is harmless. A job is something that can
-// be cancelled until the place is chosen. Returns whether the file was saved.
-async function saveNew({ name, inUse, job, button, make, note = '' }) {
+// be cancelled until the place is chosen. Returns null if it is, or else what was saved, as
+// { blob, handle }. The notice can open the new file, unless it `isOpen` already.
+async function saveNew({ name, inUse, job, button, make, note = '', isOpen = false }) {
   const label = button.textContent;
   button.disabled = true;
   try {
     const blob = await make();
-    if (!blob || job.cancelled) return false;
+    if (!blob || job.cancelled) return null;
+    if (job.note) note += job.note;
     if (!hasPickers) {
       download(name, blob);
-      notice(`${name} is in your ${isAndroid ? 'downloads' : "browser's downloads"}${note}.`, {
+      notice(withWarning(`${name} is in your ${isAndroid ? 'downloads' : "browser's downloads"}${note}`), isOpen ? undefined : {
         label: 'Open', run: () => { $('notice').hidden = true; openItems([{ file: new File([blob], name, { type: 'application/pdf' }) }]); },
       });
-      return true;
+      return { blob };
     }
     await keepNewer(inUse);
-    if (job.cancelled) return false;
+    if (job.cancelled) return null;
     while (!navigator.userActivation.isActive) {
       // Chrome only opens the save window shortly after a click, so ask for another.
       button.textContent = 'Choose where to save…';
@@ -402,18 +431,18 @@ async function saveNew({ name, inUse, job, button, make, note = '' }) {
       await click;
       button.disabled = true;
       if (!job.cancelled) await keepNewer(inUse); // quick, unless something changed again
-      if (job.cancelled) return false;
+      if (job.cancelled) return null;
     }
     const target = await chooseSave(name, inUse);
-    if (!target) return false;
+    if (!target) return null;
     job.writing();
     try { await write(target, blob); } catch (e) {
       // Don't leave an empty file behind.
       if (!(await target.getFile().catch(() => null))?.size) await target.remove?.().catch(() => {});
       throw e;
     }
-    notice(`Saved ${target.name}${note}`, { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
-    return true;
+    notice(withWarning(`Saved ${target.name}${note}`), isOpen ? undefined : { label: 'Open', run: () => { $('notice').hidden = true; openItems([{ handle: target }]); } });
+    return { blob, handle: target };
   } finally {
     button.textContent = label;
     button.disabled = false;
@@ -439,7 +468,7 @@ async function build(parts, job) {
   const cancelled = new Promise((resolve) => { job.stop = () => resolve(null); });
   const work = async () => {
     for (const { id, name, pages } of parts) {
-      const file = await engine('bytes', { id });
+      const file = await fileOf(id);
       if (!file) throw new Error(`${name} was closed.`);
       await call('append', { ...file, name, pages }, [file.buffer]);
     }
@@ -510,9 +539,10 @@ function addTab(doc) {
 
 function activate(doc) {
   endDrag();
-  if (active && active !== doc) {
+  if (active) {
+    storeTyped();
     active.place = placeOf(active);
-    for (const i of [...active.mounted.keys()]) unmount(active, i);
+    if (active !== doc) for (const i of [...active.mounted.keys()]) unmount(active, i);
   }
   active = doc;
   for (const d of docs) {
@@ -526,6 +556,8 @@ function activate(doc) {
   document.title = doc ? doc.title || doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
+  $('save').hidden = !doc?.isForm;
+  $('save').disabled = !doc?.changed;
   showCleanBar();
   showContents();
   if (!doc) { $('page').value = ''; closeFind(); return; }
@@ -549,6 +581,16 @@ function placeOf(d) {
 }
 
 function closeDoc(doc) {
+  if (!docs.includes(doc)) return;
+  if (doc === active) storeTyped();
+  if (doc.saving) { doc.saving.then(() => closeDoc(doc)); return; }
+  if (!doc.changed) { dropDoc(doc); return; }
+  if (document.querySelector('dialog[open]')) return;
+  activate(doc);
+  askToSave(doc, true);
+}
+
+function dropDoc(doc) {
   const i = docs.indexOf(doc);
   if (i < 0) return;
   for (const p of [...doc.mounted.keys()]) unmount(doc, p);
@@ -556,6 +598,7 @@ function closeDoc(doc) {
   doc.tab.remove();
   doc.scroller.remove();
   engine('close', { id: doc.id }).catch(() => {});
+  watchChanges();
   if (doc === active) { active = null; activate(docs[i] ?? docs[i - 1] ?? null); }
 }
 
@@ -601,6 +644,7 @@ function layout(d, shown) {
   d.sheet.style.height = `${y}px`;
   d.sheet.style.width = `${Math.max(boxW + GAP * 2, widest + GAP * 2)}px`;
   d.sheetW = Math.max(boxW + GAP * 2, widest + GAP * 2);
+  d.sheet.style.setProperty('--pt', PX_PER_PT * d.zoom);
   for (const [i, p] of d.mounted) place(d, i, p);
   if (d === active) placeGrips();
   $('zoom-label').textContent = `${Math.round(d.zoom * 100)}%`;
@@ -625,7 +669,7 @@ function refresh() {
   if (!d?.count) return;
   const top = d.scroller.scrollTop, h = d.scroller.clientHeight;
   const from = pageAt(d, top - h), to = pageAt(d, top + h * 2);
-  for (const i of [...d.mounted.keys()]) if (i < from - 1 || i > to + 1) unmount(d, i);
+  for (const [i, { div }] of [...d.mounted]) if ((i < from - 1 || i > to + 1) && !div.contains(document.activeElement)) unmount(d, i);
   for (let i = from; i <= to; i++) {
     if (d.mounted.has(i)) continue;
     const div = document.createElement('div');
@@ -633,7 +677,9 @@ function refresh() {
     const p = { div, canvas: null, key: '' };
     d.mounted.set(i, p);
     place(d, i, p);
-    d.sheet.append(div);
+    // In the order of the pages, for going from field to field with the keyboard.
+    const after = Math.min(...[...d.mounted.keys()].filter((k) => k > i));
+    d.sheet.insertBefore(div, d.mounted.get(after)?.div ?? null);
     drawMarks(i);
     drawSelection(d, i);
   }
@@ -652,7 +698,7 @@ function target(d, i) {
   const over = Math.sqrt((w * h) / MAX_PIXELS);
   if (over > 1) { w = Math.max(1, Math.floor(w / over)); h = Math.max(1, Math.floor(h / over)); }
   const options = d.clean && !d.clean.showOriginal ? { mode: d.clean.mode, strength: d.clean.strength } : null;
-  const key = `${w}x${h}${options ? `:${options.mode}:${options.strength}` : ''}`;
+  const key = `${w}x${h}:${d.redraw.all}:${d.redraw.pages.get(i) ?? 0}${options ? `:${options.mode}:${options.strength}` : ''}`;
   return { w, h, options, key };
 }
 
@@ -671,11 +717,14 @@ async function pump() {
         if (dist < bestDist) { best = i; bestDist = dist; }
       }
       if (best < 0) {
-        for (const i of d.mounted.keys()) loadText(d, i); // for selecting, once the drawing is done
+        for (const i of d.mounted.keys()) {
+          if (d.isForm) loadFields(d, i);
+          loadText(d, i); // for selecting, once the drawing is done
+        }
         break;
       }
       const p = d.mounted.get(best);
-      const t = target(d, best);
+      const t = target(d, best), stored = p.div.querySelectorAll('.stored');
       let bitmap;
       try {
         const args = { id: d.id, index: best, width: t.w, height: t.h };
@@ -691,6 +740,7 @@ async function pump() {
       p.canvas.height = t.h;
       p.canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
       p.key = t.key;
+      for (const el of stored) el.classList.remove('typed', 'stored');
       if (!d.timing) {
         d.timing = `Opened in ${Math.round(performance.now() - d.startedAt)} ms`;
         if (d === active) $('timing').textContent = d.timing;
@@ -752,7 +802,7 @@ view.addEventListener('touchstart', (e) => {
   if (e.touches.length === 2) {
     e.preventDefault();
     pinch = { ...spread(e.touches), zoom: active.zoom, from: spread(e.touches).size };
-  } else if (e.touches.length === 1) {
+  } else if (e.touches.length === 1 && !e.target.closest('.fields')) {
     const { clientX: x, clientY: y } = e.touches[0];
     const held = hold = { x, y };
     hold.timer = setTimeout(async () => {
@@ -1301,7 +1351,7 @@ function drawSelection(d, i) {
 function startSelection(e) {
   const d = active, box = d.scroller.getBoundingClientRect();
   if (e.button || e.clientX >= box.left + d.scroller.clientWidth || e.clientY >= box.top + d.scroller.clientHeight) return; // a scrollbar
-  if (pointer === 'touch') return; // see tapPage
+  if (pointer === 'touch' || e.target.closest('.fields')) return; // see tapPage
   e.preventDefault();
   getSelection().removeAllRanges();
   d.scroller.focus({ preventScroll: true });
@@ -1404,6 +1454,7 @@ async function copySelection() {
 }
 
 function openTextMenu(e) {
+  if (e.target.closest('.fields')) return;
   e.preventDefault();
   if (pointer === 'touch') return; // see selectWord
   $('menu-copy').disabled = !active.selection;
@@ -1423,6 +1474,338 @@ $('text-menu').addEventListener('toggle', (e) => { if (e.newState === 'closed') 
 $('text-menu').oncontextmenu = (e) => e.preventDefault();
 $('menu-copy').onclick = () => { $('text-menu').hidePopover(); copySelection(); };
 $('menu-all').onclick = () => { $('text-menu').hidePopover(); selectAll(); if (pointer === 'touch') showTouchMenu(); };
+
+// ---------- filling in forms ----------
+// The fields are boxes over the page, made by forms.js. What is typed goes to the engine on
+// leaving the field, and then the page is drawn again with it. Each box has its `place`, the
+// document and page it belongs to, and `known`, what the engine has. doc.form is { pages,
+// signed }: the pages that have fields. doc.edits counts the changes made to a file, and
+// doc.changed tells whether some aren't saved.
+const FIELDS = 'input, select, textarea';
+const isTyped = (el) => el.type === 'text' || el.tagName === 'TEXTAREA';
+
+function loadFields(d, i) {
+  const p = d.mounted.get(i);
+  if (p.fieldJob) return p.fieldJob;
+  const job = p.fieldJob = engine('fields', { id: d.id, index: i }).then((items) => {
+    if (!items?.length || p.fieldJob !== job || d.mounted.get(i) !== p) return;
+    p.fields = document.createElement('div');
+    p.fields.className = 'fields';
+    for (const item of items) {
+      if (!d.mayFill) {
+        const el = makeLocked(item);
+        el.onclick = () => offerUnlock(d, 'mayFill');
+        p.fields.append(el);
+        continue;
+      }
+      const [el, ...more] = makeField(item, d.sizes[i * 2], d.sizes[i * 2 + 1], `field-${d.id}`);
+      el.place = { d, i };
+      showField(el, item);
+      el.known = JSON.stringify(readField(el));
+      p.fields.append(el, ...more);
+    }
+    if (d.mayFill) {
+      p.fields.oninput = ({ target: el }) => {
+        if (!isTyped(el)) return;
+        if (d.typing?.el !== el) d.typing = { el, changed: d.changed };
+        setChanged(d, true);
+      };
+      p.fields.onchange = ({ target: el }) => storeField(el);
+      p.fields.addEventListener('focusout', ({ target: el }) => storeField(el)); // also if it ends up as it was
+      p.fields.addEventListener('focusin', ({ target: el }) => { if (isTouch && isTyped(el)) enlargeField(el); });
+    }
+    p.div.append(p.fields);
+  }).catch(() => {}); // a damaged page has already been reported
+  return job;
+}
+
+// Stores what is being typed, if anything.
+function storeTyped() {
+  const el = document.activeElement;
+  if (el?.place) storeField(el);
+}
+
+let warned = null, warning = ''; // the field the notice is about, and what it says
+
+// Other news shouldn't take a warning away before it can be read.
+const withWarning = (text) => (warned && !$('notice').hidden && $('notice-text').textContent.endsWith(warning) ? `${text}. ${warning}` : text);
+
+// Stops a save if something typed didn't get into the file. The next one goes through, as
+// the field shows what the file has by then.
+function checkStored(d) {
+  const { failed } = d;
+  d.failed = null;
+  if (failed) throw new Error(`something you filled in was not taken: ${failed} Check it, then save again.`);
+}
+
+async function storeField(el) {
+  const { d, i } = el.place;
+  let value = readField(el);
+  const typed = value, now = JSON.stringify(value), { typing } = d;
+  d.typing = null;
+  if (now === el.known) {
+    if (typing?.el === el) setChanged(d, typing.changed); // typed, and put back
+    return;
+  }
+  el.known = now;
+  // The browser turns the others off without a word.
+  if (el.type === 'radio') for (const other of document.getElementsByName(el.name)) if (other !== el) other.known = 'false';
+  if (typeof value === 'string') value = value.replace(/[\u{10000}-\u{10ffff}]/gu, '');
+  el.classList.remove('stored');
+  el.classList.add('typed');
+  d.edits++;
+  setChanged(d, true);
+  try {
+    const r = await engine('setField', { id: d.id, index: i, at: el.item.at, value });
+    if (!r) return; // the file was closed
+    d.failed = null;
+    if (r.elsewhere) d.redraw.all++; else d.redraw.pages.set(i, (d.redraw.pages.get(i) ?? 0) + 1);
+    if (el.known === now) el.classList.add('stored');
+    warnAbout(el, typed, r);
+    for (const j of r.elsewhere ? [...d.mounted.keys()] : [i]) updateFields(d, j);
+    if (d === active) pump();
+  } catch (e) {
+    d.failed = e.message;
+    notice(`${d.name}: ${e.message}`);
+    if (el.known !== now) return; // changed again since
+    el.classList.remove('typed');
+    if (el === document.activeElement) el.blur();
+    updateFields(d, i); // back to what the file has
+  }
+}
+
+function warnAbout(el, typed, { value, cut }) {
+  const { d } = el.place, isText = isTyped(el) && !el.item.options.some((o) => o.label === typed), missing = isText ? lettersMissing(value) : '';
+  const refused = isTyped(el) ? [...new Set(typed.match(/[\u{10000}-\u{10ffff}]/gu))].join(' ') : '';
+  let text = '';
+  if (refused) text = `Forms can't hold these characters, so they were left out: ${refused}`;
+  else if (isText && value.length < typed.length && typed.startsWith(value)) {
+    text = `This field only takes ${value.length} characters, so the end was left out.`;
+    el.maxLength = value.length;
+  } else if (cut && el.tagName === 'SELECT') text = "Not all you picked fits in this list. What doesn't fit won't print either.";
+  else if (cut) text = "The text is too long for this field. The part you can't see won't print either.";
+  else if (missing && !el.classList.contains('secret')) text = `PDF View can't draw these letters in a form, so they are left blank: ${missing}`;
+  if (text) {
+    warned = el;
+    warning = text;
+    notice(text);
+    return;
+  }
+  if (warned === el) { warned = null; $('notice').hidden = true; }
+  if (d.toldWorks || el.item.works || ![...d.mounted.values()].some((p) => [...p.fields?.children ?? []].some((x) => x.item?.works))) return;
+  d.toldWorks = true;
+  notice('This form can work out some of its fields, such as totals, but only in other programs. Here, fill those in yourself.');
+}
+
+// Shows what the engine has in the fields of a page, as one can change others.
+async function updateFields(d, i) {
+  const p = d.mounted.get(i);
+  if (!p?.fields) return;
+  const items = await engine('fields', { id: d.id, index: i }).catch(() => null);
+  for (const el of items ? p.fields.children : []) {
+    const item = items.find((x) => x.at === el.item?.at);
+    const busy = el.matches('.typed:not(.stored)') || (el === document.activeElement && JSON.stringify(readField(el)) !== el.known);
+    if (!item || busy) continue;
+    showField(el, item);
+    el.known = JSON.stringify(readField(el));
+  }
+}
+
+const nextFields = (d, page, step) => (step > 0 ? d.form?.pages.find((k) => k > page) : d.form?.pages.findLast((k) => k < page));
+
+// Goes to the first or last field from a page on. Returns whether there is one.
+async function goToField(d, page, step) {
+  for (; page !== undefined; page = nextFields(d, page, step)) {
+    const items = await engine('fields', { id: d.id, index: page }).catch(() => null);
+    if (d !== active) return true;
+    if (!items?.length) { // only a signature or a button, so don't go there
+      d.form.pages = d.form.pages.filter((k) => k !== page);
+      continue;
+    }
+    if (!d.mounted.has(page)) {
+      d.scroller.scrollTop = d.tops[page] - GAP;
+      refresh();
+    }
+    await loadFields(d, page);
+    if (d !== active) return true;
+    const el = [...d.mounted.get(page)?.fields?.querySelectorAll(FIELDS) ?? []].at(step > 0 ? 0 : -1);
+    if (el) { el.focus(); return true; }
+  }
+  return false;
+}
+
+view.addEventListener('keydown', (e) => {
+  const el = e.target, d = active;
+  if (!d?.isForm || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+  const step = e.shiftKey ? -1 : 1;
+  if (e.key === 'Tab' && el === d.scroller && step > 0) { // the first one in sight, not above it
+    const page = nextFields(d, visiblePage() - 1, 1);
+    if (page !== undefined && d.mayFill) { e.preventDefault(); goToField(d, page, 1); }
+  }
+  if (!el.place) return;
+  if (e.key === 'Escape') { // forget what was typed
+    if (isTyped(el) && el.known) {
+      el.value = JSON.parse(el.known);
+      storeField(el); // nothing to store, so it's as if nothing was typed
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    d.scroller.focus({ preventScroll: true });
+  } else if (e.key === 'Tab' || (e.key === 'Enter' && el.type === 'text')) {
+    const all = [...el.parentNode.querySelectorAll(FIELDS)], at = all.indexOf(el);
+    const others = (step > 0 ? all.slice(at + 1) : all.slice(0, at).reverse()).filter((x) => x.type !== 'radio' || x.name !== el.name);
+    if (e.key === 'Tab' && others.length) return; // the browser does this
+    const page = nextFields(d, el.place.i, step);
+    if (e.key === 'Tab' && page === undefined) return;
+    e.preventDefault();
+    if (others.length) others[0].focus();
+    else {
+      goToField(d, page, step).then((isFound) => {
+        // After Tab, the next one leaves the form.
+        if (!isFound && e.key === 'Enter' && document.activeElement === el) d.scroller.focus({ preventScroll: true });
+      });
+    }
+  }
+});
+
+// On a phone, fields are too small to type in. The keyboard also takes up half the screen,
+// so the page can't stay fitted to it.
+function enlargeField(el) {
+  const { d } = el.place, s = d.scroller;
+  setZoom(d.zoom * Math.max(1, 16 / parseFloat(getComputedStyle(el).fontSize)));
+  const box = s.getBoundingClientRect(), at = el.getBoundingClientRect();
+  if (at.left < box.left || at.right > box.right) s.scrollLeft += at.left - box.left - 16;
+  if (at.top < box.top || at.bottom > box.top + s.clientHeight * 0.4) s.scrollTop += at.top - box.top - s.clientHeight * 0.2;
+}
+
+// ---------- saving a filled-in form ----------
+// Saving can replace the file or make a new one, so the first time, a window asks. The tab
+// then goes on with the file that was chosen, and saving again just saves.
+let saving = null; // while the window is open: { doc, closing, job }
+
+function setChanged(d, changed) {
+  if (!changed) d.typing = null;
+  if (d.changed === changed) return;
+  d.changed = changed;
+  d.tab.classList.toggle('changed', changed);
+  d.tab.firstChild.title = changed ? `${d.name} (not saved)` : d.name;
+  if (d === active) $('save').disabled = !changed;
+  watchChanges();
+}
+
+// On a phone, Back would leave the app and lose the changes.
+function watchChanges() {
+  watchBack('save', isAndroid && docs.some((d) => d.changed), () => closeDoc(active?.changed ? active : docs.find((d) => d.changed)));
+}
+
+async function saveDoc(choose = false) {
+  const doc = active;
+  await doc.saving; // one at a time
+  if (doc !== active || !doc.changed || doc.saving || document.querySelector('dialog[open]')) return;
+  if (hasPickers && (choose || !doc.savedHere)) { askToSave(doc); return; }
+  let problem = null;
+  doc.saving = (hasPickers ? saveOver(doc) : saveAsNew(doc, { cancelled: false })).catch((e) => { problem = e; }).then(() => { doc.saving = null; });
+  await doc.saving;
+  if (!problem) return;
+  if (hasPickers && docs.includes(doc) && !document.querySelector('dialog[open]')) askToSave(doc, false, problem.message);
+  else notice(`Could not save ${doc.name}: ${problem.message}`);
+}
+
+function askToSave(doc, closing = false, problem = '') {
+  const own = hasPickers && !!doc.handle;
+  saving = { doc, closing, job: null };
+  $('save-name').textContent = closing ? `${doc.name} has changes that aren't saved yet.` : `What you filled in can go in ${own ? `${doc.name}, or in ` : ''}a new file.`;
+  $('save-signed').hidden = !doc.form?.signed;
+  $('save-status').textContent = problem && `Could not save: ${problem}`;
+  $('save-drop').hidden = !closing;
+  $('save-over').hidden = !own;
+  $('save-new').textContent = hasPickers ? 'Save as new file…' : 'Save to downloads';
+  $('save-new').classList.toggle('primary', !own);
+  if (!$('save-dialog').open) $('save-dialog').showModal();
+  $(own ? 'save-over' : 'save-new').focus();
+}
+
+// Replaces the file itself.
+async function saveOver(doc) {
+  const { handle } = doc;
+  if ((await handle.requestPermission?.({ mode: 'readwrite' }) ?? 'granted') !== 'granted') throw new Error("the browser wasn't allowed to change this file.");
+  let now;
+  try { now = await handle.getFile(); } catch { throw new Error(`${doc.name} was moved or deleted. Save it as a new file.`); }
+  if (now.lastModified !== doc.file.lastModified || now.size !== doc.file.size) {
+    throw new Error(`${doc.name} was changed by another program after you opened it here. Save this as a new file to keep both.`);
+  }
+  storeTyped();
+  const { edits } = doc, file = await fileOf(doc.id), blob = new Blob([file.buffer]);
+  checkStored(doc);
+  if (file.breaks && !doc.savedHere) throw new Error(`this would make the digital signature in ${doc.name} invalid. Save it as a new file to keep both.`);
+  await write(handle, blob);
+  await savedAs(doc, handle, blob, edits);
+  notice(withWarning(`Saved ${doc.name}`));
+  return true;
+}
+
+async function saveAsNew(doc, job) {
+  storeTyped();
+  const { edits } = doc, [, base, n] = /^(.*?)(?: \(filled(?: (\d+))?\))?$/s.exec(baseName(doc.name));
+  const name = `${base} (filled${base === baseName(doc.name) ? '' : ` ${+(n ?? 1) + 1}`}).pdf`;
+  const make = async () => {
+    const file = await fileOf(doc.id);
+    checkStored(doc);
+    if (file?.breaks) job.note = '. Its digital signature is no longer valid';
+    return file && new Blob([file.buffer], { type: 'application/pdf' });
+  };
+  const saved = await saveNew({ name, inUse: docs, job, button: $('save-new'), make, isOpen: true });
+  if (!saved) return false;
+  if (saved.handle) await savedAs(doc, saved.handle, saved.blob, edits); else setChanged(doc, doc.edits !== edits);
+  return true;
+}
+
+// From now on, the tab is this file.
+async function savedAs(doc, handle, blob, edits) {
+  Object.assign(doc, { handle, name: handle.name, file: await handle.getFile(), saved: blob, newer: null, savedHere: true });
+  const name = doc.tab.firstChild;
+  name.textContent = name.title = doc.name;
+  doc.tab.lastChild.ariaLabel = `Close ${doc.name}`;
+  if (doc === active) document.title = doc.title || doc.name;
+  setChanged(doc, doc.edits !== edits);
+}
+
+async function saveFromDialog(save) {
+  const now = saving, { doc, closing } = now, buttons = ['save-drop', 'save-over', 'save-new'], cancel = $('save-cancel');
+  if (now.job) { now.job.proceed?.(); return; }
+  now.job = { cancelled: false, writing: () => { cancel.disabled = true; } };
+  $('save-status').textContent = '';
+  for (const id of buttons) $(id).disabled = true;
+  if (save === saveOver) cancel.disabled = true;
+  try {
+    if (await save(doc, now.job)) {
+      if (saving === now) $('save-dialog').close();
+      if (closing && !doc.changed) dropDoc(doc);
+    }
+  } catch (e) {
+    if (saving === now) $('save-status').textContent = `Could not save: ${e.message}`; else notice(`Could not save: ${e.message}`);
+  } finally {
+    now.job = null;
+    for (const id of [...buttons, 'save-cancel']) $(id).disabled = false;
+  }
+}
+$('save-over').onclick = () => saveFromDialog(saveOver);
+$('save-new').onclick = () => saveFromDialog(saveAsNew);
+$('save-drop').onclick = () => { const { doc } = saving; $('save-dialog').close(); dropDoc(doc); };
+$('save-cancel').onclick = () => $('save-dialog').close();
+$('save-dialog').oncancel = (e) => { if ($('save-cancel').disabled) e.preventDefault(); };
+$('save-dialog').onclose = () => {
+  cancelJob(saving?.job);
+  saving = null;
+  watchChanges();
+};
+
+// In the Android app, a file shared from another app would set this off, but keepOpenFiles
+// looks after that.
+addEventListener('beforeunload', (e) => {
+  storeTyped();
+  if (docs.some((d) => d.changed) && !(isAndroid && inWindow)) e.preventDefault();
+});
 
 // ---------- removing backgrounds: the preview is the page itself, redrawn clean ----------
 let exporting = null;
@@ -1452,9 +1835,11 @@ function changeClean() {
 
 // Cleans every page at print resolution. Returns null if cancelled.
 async function makeCleanCopy(doc, job, onProgress) {
+  storeTyped();
   const { mode, strength } = doc.clean;
-  const pages = [];
+  let { edits } = doc, pages = [];
   for (let i = 0; i < doc.count; i++) {
+    if (doc.edits !== edits) { edits = doc.edits; pages = []; i = 0; } // all pages have to have the same in them
     onProgress(i + 1, doc.count);
     const page = await engine('cleanForPrint', {
       id: doc.id, index: i, width: doc.sizes[i * 2], height: doc.sizes[i * 2 + 1], options: { mode, strength },
@@ -1462,6 +1847,7 @@ async function makeCleanCopy(doc, job, onProgress) {
     if (job.cancelled) return null;
     if (!page) throw new Error('the file was closed.');
     pages.push(page);
+    if (i === doc.count - 1 && doc.edits !== edits) i = -1;
   }
   return writePdf(pages);
 }
@@ -1471,7 +1857,8 @@ async function saveCleanCopy() {
   const doc = active;
   if (!doc?.clean) return;
   const progress = (text) => { $('clean-progress').textContent = text; };
-  const name = `${baseName(doc.name)} (clean).pdf`, key = `${doc.clean.mode} ${doc.clean.strength}`;
+  storeTyped();
+  const name = `${baseName(doc.name)} (clean).pdf`, key = `${doc.clean.mode} ${doc.clean.strength} ${doc.edits}`;
   const job = exporting = {
     cancelled: false,
     // The button is out of sight when another tab is showing, so ask in the notice bar too.
@@ -1674,11 +2061,7 @@ function printDoc() {
     notice(isAndroid ? "This browser can't print PDFs." : 'Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
     return;
   }
-  if (!active.mayPrint) {
-    const doc = active;
-    notice(`${doc.name} doesn't allow printing. Its author turned that off.`, { label: "Enter the author's password", run: () => allowPrinting(doc) });
-    return;
-  }
+  if (!active.mayPrint) { offerUnlock(active, 'mayPrint'); return; }
   printing = active;
   $('print-form').elements.placement.value = 'centre';
   $('print-go').disabled = false;
@@ -1690,20 +2073,32 @@ function printDoc() {
   $('print-go').focus();
 }
 
-async function allowPrinting(doc) {
+// Offers to unlock what a file's author turned off: 'mayPrint' or 'mayFill'.
+function offerUnlock(doc, what) {
+  notice(`${doc.name} doesn't allow ${what === 'mayPrint' ? 'printing' : 'filling in its form'}. Its author turned that off.`,
+    { label: "Enter the author's password", run: () => unlockDoc(doc, what) });
+}
+
+async function unlockDoc(doc, what) {
   $('notice').hidden = true;
-  const allow = () => { doc.mayPrint = true; };
+  const allow = (rights) => {
+    Object.assign(doc, rights);
+    for (const [i, p] of doc.mounted) if (p.fieldJob) { p.fields?.remove(); p.fieldJob = null; loadFields(doc, i); }
+  };
   try {
     const allowed = await inTurn(() => {
       if (!docs.includes(doc)) return null; // closed since
       activate(doc);
-      return askPassword(`Printing ${doc.name} needs its author's password. This can differ from the one that opens it.`,
-        (password) => engine('allowPrinting', { id: doc.id, password }), allow);
+      return askPassword(`${what === 'mayPrint' ? 'Printing' : 'Filling in'} ${doc.name} needs its author's password. This can differ from the one that opens it.`,
+        async (password) => {
+          const rights = await engine('unlock', { id: doc.id, password });
+          return rights?.[what] ? rights : null;
+        }, allow);
     });
     if (!allowed) return;
-    allow();
+    allow(allowed);
     activate(doc); // another file may have opened meanwhile
-    printDoc();
+    if (what === 'mayPrint') printDoc();
   } catch (e) { notice(`${doc.name}: ${e.message}`); }
 }
 
@@ -1737,7 +2132,7 @@ $('print-form').onsubmit = async (e) => {
     // Not read from the disk again: it may have changed since, and this is what's on screen.
     const { buffer, password } = doc.clean
       ? { buffer: await (await makeCleanCopy(doc, job, (n, of) => { $('print-go').textContent = `Page ${n} of ${of}…`; }))?.arrayBuffer() }
-      : await engine('bytes', { id: doc.id });
+      : await fileOf(doc.id);
     if (job.cancelled) return;
     const file = new Blob([buffer]);
     const copy = await engine('layout', { buffer, password, paper: PAPERS[paper], mode }, [buffer]);
@@ -1768,7 +2163,7 @@ async function share(name, data) {
 async function shareDoc() {
   const doc = active;
   try {
-    const file = await engine('bytes', { id: doc.id });
+    const file = await fileOf(doc.id);
     if (file) await share(doc.name, file.buffer);
   } catch (e) { notice(`Could not share ${doc.name}: ${e.message}`); }
 }
@@ -1796,6 +2191,7 @@ function sendToPrinter(blob) {
 // ---------- controls ----------
 $('open').onclick = $('open-empty').onclick = () => pickFiles();
 $('print').onclick = printDoc;
+$('save').onclick = () => { storeTyped(); saveDoc(); };
 $('about').onclick = () => { $('about-dialog').showModal(); $('about-close').focus(); };
 $('about-close').onclick = () => $('about-dialog').close();
 $('zoom-in').onclick = zoomIn;
@@ -1852,8 +2248,8 @@ addEventListener('keydown', (e) => {
     }
   }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[befmopw]$/i.test(e.key)) e.preventDefault(); return; }
-  const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"]');
+  if (document.querySelector('dialog[open]')) { if (/^[befmopsw]$/i.test(e.key)) e.preventDefault(); return; }
+  const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"], textarea');
   let run = null;
   if (key === 'o') run = () => pickFiles();
   else if (key === 'b' && active) run = () => $('contents').click();
@@ -1861,6 +2257,7 @@ addEventListener('keydown', (e) => {
   else if (key === 'm') run = openMerge;
   else if (key === 'f') run = openFind;
   else if (key === 'p') run = printDoc;
+  else if (key === 's') run = () => { if (active) { storeTyped(); if (active.changed) saveDoc(e.shiftKey); } };
   else if (key === 'a' && active && !typing) run = selectAll;
   else if ((key === 'c' || key === 'insert') && active?.selection && !typing && getSelection().isCollapsed) run = copySelection;
   else if (key === '=' || key === '+') run = zoomIn;
@@ -1917,6 +2314,10 @@ function offerRestart() {
 }
 
 function restart() {
+  storeTyped();
+  const doc = docs.find((d) => d.changed);
+  if (doc && isAndroid && inWindow) { closeDoc(doc); return; } // elsewhere, the browser asks
+  if (unsaved.size) { openUnsaved.run(); return; }
   if (!registration?.waiting) { location.reload(); return; }
   navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
   registration.waiting.postMessage('skipWaiting');

@@ -102,6 +102,21 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 .end:is(.from:not(.flip), .to.flip)::before { right: 22px; border-top-right-radius: 0; }
 .end:is(.to:not(.flip), .from.flip)::before { left: 22px; border-top-left-radius: 0; }
 
+/* The page shows what is in a field, as it will be printed. The field covers that while it's
+   being typed in, and until the page has been drawn again. */
+.fields { position: absolute; inset: 0; pointer-events: none; color-scheme: light; }
+.fields > * { position: absolute; margin: 0; padding: 0 calc(var(--pt) * 1.5px); border: 0; border-radius: 1px; appearance: none; pointer-events: auto; user-select: text; resize: none; font-family: Helvetica, Arial, sans-serif; color: transparent; background: rgb(37 99 235 / .1); }
+.fields > :is([type="checkbox"], [type="radio"], select, button) { padding: 0; cursor: pointer; }
+@media (hover: hover) { .fields > :hover:not(:focus) { background: rgb(37 99 235 / .2); } }
+.fields > :is([type="text"], textarea, select):is(:focus, .typed, .list) { color: #000; background: #fff; }
+.fields > :focus-visible { outline: 2px solid #2563eb; outline-offset: 0; }
+.fields option { color: #000; background: #fff; }
+.fields .list option:checked { background: #c7dafe; }
+.fields .list { box-shadow: 0 0 0 1px rgb(37 99 235 / .5); }
+.fields .secret { -webkit-text-security: disc; }
+.fields .comb { font-family: Consolas, "Roboto Mono", monospace; padding-right: 0; overflow: hidden; }
+.tab.changed .name::before { content: "● "; color: var(--accent); }
+
 #more { display: none; }
 #more-menu { position: fixed; inset: auto; margin: 0; padding: 6px; max-height: calc(100dvh - 110px); overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bar); color: var(--text); box-shadow: 0 4px 16px rgb(0 0 0 / .25); user-select: none; right: 8px; }
 #more-menu button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 44px; padding: 6px 18px 6px 12px; text-align: left; font-size: 15px; }
@@ -163,6 +178,10 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 #extract-controls { margin-top: 12px; }
 #extract-name, #password-name { overflow-wrap: anywhere; color: var(--muted); }
+#save-dialog { width: 440px; }
+#save-name, #save-status { overflow-wrap: anywhere; }
+#save-status:empty { display: none; }
+#save-dialog .actions { flex-wrap: wrap; }
 #password-text { -webkit-text-security: disc; }
 #password-text.shown { -webkit-text-security: none; }
 #password-status:empty { display: none; }

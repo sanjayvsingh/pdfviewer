@@ -4,7 +4,7 @@ import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
 import { findHeadings, tidyLevels, roundSize } from './headings.js';
-import { LAYERS, attach, restore } from './pdf-extras.js';
+import { LAYERS, attach, restore, tidyForm, addFilled } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
@@ -27,7 +27,12 @@ const ERRORS = {
 };
 
 const NEEDS_PASSWORD = 4;
-const MAY_PRINT = 4; // permission flag
+const MAY_PRINT = 4, MAY_COMMENT = 1 << 5, MAY_FILL = 1 << 8; // permission flags
+
+// Form fields: their types, some of their flags, and the event that works out their value.
+const TICK_BOX = 2, RADIO = 3, COMBO = 4, LIST = 5, TEXT_FIELD = 6;
+const READ_ONLY = 1, MULTILINE = 1 << 12, HIDDEN = 2 | 32;
+const ON_CALCULATE = 15, SPACE = 32;
 
 const docs = new Map();
 let built = null; // the new PDF, in a worker that makes one
@@ -81,18 +86,20 @@ function openFile(m, buffer, typed = null) {
   const form = m.PDFiumExt_InitFormFillEnvironment(doc, formInfo);
   if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
 
-  return { ptr, size: buffer.byteLength, password, doc, form, formInfo, text: [] };
+  return { ptr, size: buffer.byteLength, password, doc, form, formInfo, text: [], edited: false };
 }
 
-function readText(m, get) {
+function readRaw(m, get) {
   const heap = m.pdfium.wasmExports, size = get(0, 0);
-  if (size <= 2 || size > 20000) return '';
+  if (size <= 2) return '';
   const ptr = heap.malloc(size);
   get(ptr, size);
-  const text = m.pdfium.UTF16ToString(ptr);
+  const text = m.pdfium.UTF16ToString(ptr, size);
   heap.free(ptr);
-  return text.replace(/[\s\0-\x1f]+/g, ' ').trim();
+  return text;
 }
+
+const readText = (m, get) => (get(0, 0) > 20000 ? '' : readRaw(m, get).replace(/[\s\0-\x1f]+/g, ' ').trim());
 
 // Many programs fill in a file name, or nothing useful, as the title.
 const NO_TITLE = /^(microsoft (office )?(word|excel|powerpoint|publisher|visio) -.*|untitled( (document|presentation|spreadsheet|design|page))?[ \d-]*|(document|presentation|book|slide) ?\d*|powerpoint presentation|.*\.(pdf|docx?|docm|dotx?|rtf|odt|txt|xlsx?|xlsm|csv|pptx?|od[sp]|md|jpe?g|png|gif|tiff?|bmp|pub|html?|tex|dvi|e?ps|indd|qxd|psd|cdr|wpd|pages|dwg|vsdx?|tmp))$/i;
@@ -246,11 +253,13 @@ function closeFile(m, d) {
   m.pdfium.wasmExports.free(d.ptr);
 }
 
-const PLAIN = 3; // without the document's encryption
+// Ways to write a file: with its encryption, or without.
+const AS_IT_WAS = 2, PLAIN = 3;
 
 // Writes the document as a new PDF, a piece at a time, so the whole file never has to
-// fit in PDFium's memory. It never needs a password, even if the document did.
-function writeFile(m, doc, use) {
+// fit in PDFium's memory. Unless told otherwise, it won't need a password, even if the
+// document did.
+function writeFile(m, doc, use, how = PLAIN) {
   const heap = m.pdfium.wasmExports, writer = heap.malloc(8);
   const write = m.pdfium.addFunction((self, data, size) => {
     use(m.pdfium.HEAPU8.subarray(data >>> 0, (data >>> 0) + size));
@@ -258,7 +267,7 @@ function writeFile(m, doc, use) {
   }, 'iiii');
   m.pdfium.setValue(writer, 1, 'i32');
   m.pdfium.setValue(writer + 4, write, 'i32');
-  const written = m.FPDF_SaveAsCopy(doc, writer, PLAIN);
+  const written = m.FPDF_SaveAsCopy(doc, writer, how);
   m.pdfium.removeFunction(write);
   heap.free(writer);
   if (!written) throw new Error('the new file could not be made.');
@@ -311,15 +320,13 @@ function hasLayers(m, d, bytes) {
   return plain.found;
 }
 
-function hasPopups(m, d, list) {
-  for (const index of new Set(list)) {
-    for (let i = 0, n = m.EPDFPage_GetAnnotCountRaw(d.doc, index); i < n; i++) {
-      const annot = m.EPDFPage_GetAnnotRaw(d.doc, index, i);
-      if (!annot) continue;
-      const type = m.FPDFAnnot_GetSubtype(annot);
-      m.FPDFPage_CloseAnnot(annot);
-      if (type === ANNOT_POPUP) return true;
-    }
+function hasAnnot(m, d, index, wanted) {
+  for (let i = 0, n = m.EPDFPage_GetAnnotCountRaw(d.doc, index); i < n; i++) {
+    const annot = m.EPDFPage_GetAnnotRaw(d.doc, index, i);
+    if (!annot) continue;
+    const type = m.FPDFAnnot_GetSubtype(annot);
+    m.FPDFPage_CloseAnnot(annot);
+    if (type === wanted) return true;
   }
   return false;
 }
@@ -352,12 +359,154 @@ function drawForm(m, d, index) {
   if (!page) return;
   if (hasFields(m, page)) {
     const bitmap = m.FPDFBitmap_CreateEx(8, 8, FORMAT_BGRA, 0, 0);
-    m.FORM_OnAfterLoadPage(page, d.form);
+    showForm(m, d, page);
     m.FPDF_FFLDraw(d.form, bitmap, page, 0, 0, 8, 8, 0, RENDER_FLAGS);
     m.FORM_OnBeforeClosePage(page, d.form);
     m.FPDFBitmap_Destroy(bitmap);
   }
   m.FPDF_ClosePage(page);
+}
+
+function isSigned(m, d) {
+  for (let i = 0, n = m.FPDF_GetSignatureCount(d.doc); i < n; i++) {
+    if (m.FPDFSignatureObj_GetContents(m.FPDF_GetSignatureObject(d.doc, i), 0, 0) > 0) return true;
+  }
+  return false;
+}
+
+// The file with what was filled in, and still with its password. Signed files are added to,
+// so that what was signed is still in there as it was. Returns { bytes, breaks }, where
+// `breaks` tells that this didn't work, and the signature is no longer valid.
+function filledFile(m, d) {
+  const write = (doc, how) => {
+    const chunks = [];
+    writeFile(m, doc, (c) => chunks.push(c.slice()), how);
+    return join(chunks);
+  };
+  const copy = write(d.doc, AS_IT_WAS);
+  const pages = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
+  if (isSigned(m, d)) {
+    const original = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size), blank = openFile(m, original.buffer, d.password);
+    try {
+      return { bytes: join([original, ...addFilled(original, write(blank.doc, PLAIN), write(d.doc, PLAIN), copy, pages)]), breaks: false };
+    } catch { /* damaged: the whole file anew is the best that can be done */ } finally { closeFile(m, blank); }
+  }
+  let added = null;
+  try { added = tidyForm(copy, pages); } catch { /* damaged, but what was filled in is there */ }
+  return { bytes: added ? join([copy, added]) : copy, breaks: isSigned(m, d) };
+}
+
+// Gets the form ready on a page that was just loaded. PDFium makes looks for tick boxes that
+// have none, but forgets that they were ticked, so that is put back.
+function showForm(m, d, page) {
+  const { form } = d, ticked = [];
+  for (let i = 0, n = m.FPDFPage_GetAnnotCount(page); i < n; i++) {
+    const annot = m.FPDFPage_GetAnnot(page, i);
+    if (!annot) continue;
+    if (m.FPDFAnnot_GetSubtype(annot) === ANNOT_WIDGET && !m.FPDFAnnot_HasKey(annot, 'AP') && !m.FPDFAnnot_HasKey(annot, 'AS')
+      && m.FPDFAnnot_GetFormFieldType(form, annot) === TICK_BOX) {
+      ticked.push([i, readText(m, (ptr, size) => m.FPDFAnnot_GetStringValue(annot, 'V', ptr, size))]);
+    }
+    m.FPDFPage_CloseAnnot(annot);
+  }
+  m.FORM_OnAfterLoadPage(page, form);
+  for (const [i, own] of ticked) {
+    const annot = m.FPDFPage_GetAnnot(page, i), value = own || fieldText(m, d, annot); // it can be on the parent
+    if (value && value !== 'Off' && !m.FPDFAnnot_IsChecked(form, annot) && m.FORM_SetFocusedAnnot(form, annot)) {
+      m.FORM_OnChar(form, page, SPACE, 0);
+      m.FORM_ForceToKillFocus(form);
+    }
+    m.FPDFPage_CloseAnnot(annot);
+  }
+}
+
+function withForm(m, d, index, use) {
+  const page = d.form && m.FPDF_LoadPage(d.doc, index);
+  if (!page) return null;
+  showForm(m, d, page);
+  try { return use(page); } finally {
+    m.FORM_OnBeforeClosePage(page, d.form);
+    m.FPDF_ClosePage(page);
+  }
+}
+
+const fieldText = (m, d, annot) => readRaw(m, (ptr, size) => m.FPDFAnnot_GetFormFieldValue(d.form, annot, ptr, size)).replace(/\r\n?/g, '\n');
+const choicesOf = (m, d, annot) => Array.from({ length: Math.max(0, m.FPDFAnnot_GetOptionCount(d.form, annot)) }, (_, i) => i);
+
+// The pages that a field is on, as one can be in many places.
+function placesOf(m, d, field) {
+  if (!d.places) {
+    d.places = new Map();
+    for (let i = 0, count = m.FPDF_GetPageCount(d.doc); i < count; i++) {
+      if (!hasAnnot(m, d, i, ANNOT_WIDGET)) continue;
+      withForm(m, d, i, (page) => eachWidget(m, d, page, (annot, group) => {
+        if (!d.places.has(group)) d.places.set(group, new Set());
+        d.places.get(group).add(i);
+      }));
+    }
+  }
+  return [...d.places.get(field) ?? []];
+}
+
+function eachWidget(m, d, page, use) {
+  for (let i = 0, n = m.FPDFPage_GetAnnotCount(page); i < n; i++) {
+    const annot = m.FPDFPage_GetAnnot(page, i);
+    if (!annot) continue;
+    if (m.FPDFAnnot_GetSubtype(annot) === ANNOT_WIDGET) use(annot, m.EPDFAnnot_GetFormFieldObjectNumber(d.form, annot));
+    m.FPDFPage_CloseAnnot(annot);
+  }
+}
+
+// Loads pages for as long as `use` runs. PDFium only draws a field anew on loaded pages.
+function withForms(m, d, indexes, use, pages = []) {
+  if (!indexes.length) return use(pages);
+  const [index, ...rest] = indexes, next = (page) => withForms(m, d, rest, use, page ? [...pages, page] : pages);
+  let isLoaded = false;
+  const result = withForm(m, d, index, (page) => { isLoaded = true; return next(page); });
+  return isLoaded ? result : next(null);
+}
+
+// Leaves a list of choices without one, which PDFium's forms can't do, on all these pages.
+function clearChoice(m, d, annot, field, pages) {
+  const empty = m.pdfium.wasmExports.malloc(2);
+  m.pdfium.stringToUTF16('', empty, 2);
+  m.EPDFAnnot_SetFormFieldValue(d.form, annot, empty);
+  m.pdfium.wasmExports.free(empty);
+  for (const page of pages) eachWidget(m, d, page, (other, group) => { if (group === field) m.EPDFAnnot_GenerateFormFieldAP(other); });
+}
+
+// Scrolls a list so that the first option picked is in sight, or all of them if they fit, as
+// PDFium draws it from its first option. Returns whether some are out of sight.
+function scrollList(m, d, annot, picked, count) {
+  const heap = m.pdfium.wasmExports, mem = heap.malloc(16), f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  const size = (m.FPDFAnnot_GetFontSize(d.form, annot, mem) && f(0)) || 12;
+  m.FPDFAnnot_GetRect(annot, mem);
+  const rows = Math.max(1, Math.floor((Math.abs(f(1) - f(3)) - 1) / (size * 1.17)));
+  heap.free(mem);
+  // Where it starts belongs to the field, which can be shared by several places.
+  const isOwn = m.EPDFAnnot_GetFormFieldObjectNumber(d.form, annot) === m.EPDFAnnot_GetObjectNumber(annot);
+  const first = Math.min(...picked), last = Math.max(...picked);
+  const top = isOwn && last >= rows ? Math.max(0, Math.min(first, count - rows)) : 0;
+  if (isOwn) m.EPDFAnnot_SetNumberValue(annot, 'TI', top);
+  return last >= top + rows;
+}
+
+// Whether text runs past the edge of its field, where it can't be seen. Its rectangle
+// doesn't tell which way the field is turned, so the text only has to fit one way.
+function isCut(m, annot, multiline) {
+  const heap = m.pdfium.wasmExports, mem = heap.malloc(16), f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  let left = 0, bottom = 0, right = 0;
+  const visit = (obj, deep) => {
+    const type = m.FPDFPageObj_GetType(obj);
+    if (type === OBJ_FORM && deep < 8) for (let i = 0, n = m.FPDFFormObj_CountObjects(obj); i < n; i++) visit(m.FPDFFormObj_GetObject(obj, i), deep + 1);
+    if (type !== OBJ_TEXT || !m.FPDFPageObj_GetBounds(obj, mem, mem + 4, mem + 8, mem + 12)) return;
+    left = Math.min(left, f(0)); bottom = Math.min(bottom, f(1)); right = Math.max(right, f(2));
+  };
+  for (let i = 0, n = m.FPDFAnnot_GetObjectCount(annot); i < n; i++) visit(m.FPDFAnnot_GetObject(annot, i), 0);
+  m.FPDFAnnot_GetRect(annot, mem);
+  const w = Math.abs(f(2) - f(0)), h = Math.abs(f(1) - f(3));
+  heap.free(mem);
+  return left < -2 || right > Math.max(w, multiline ? 0 : h) + 2 || (multiline && bottom < -2);
 }
 
 function drawGray(m, d, page, W, H) {
@@ -410,7 +559,7 @@ function cleanPage(m, d, index, W, H, dpi, { mode, strength }) {
   const page = m.FPDF_LoadPage(d.doc, index);
   if (!page) throw new Error(`Page ${index + 1} is damaged and can't be cleaned.`);
   try {
-    if (d.form) m.FORM_OnAfterLoadPage(page, d.form);
+    if (d.form) showForm(m, d, page);
     const gray = drawGray(m, d, page, W, H);
     const { hidden, images } = hideText(m, page, W, H);
     const rest = hidden ? drawGray(m, d, page, W, H) : null;
@@ -435,6 +584,11 @@ function shrink(k, w, h, at) {
   return new ImageData(rgba, w, h);
 }
 
+function rights(m, doc) {
+  const flags = m.FPDF_GetDocPermissions(doc);
+  return { mayPrint: (flags & MAY_PRINT) !== 0, mayFill: (flags & (MAY_COMMENT | MAY_FILL)) !== 0 };
+}
+
 const handlers = {
   // If the password is missing or wrong, `locked` is the file, to try again with.
   open(m, { id, buffer, password }) {
@@ -456,17 +610,18 @@ const handlers = {
     }
     heap.free(out);
     docs.set(id, d);
-    const mayPrint = (m.FPDF_GetDocPermissions(doc) & MAY_PRINT) !== 0;
-    return { result: { count, sizes, title: readTitle(m, doc), mayPrint, hasPassword: d.password !== null }, transfer: [sizes.buffer] };
+    const isForm = d.form !== 0 && m.FPDF_GetFormType(doc) > 0;
+    return { result: { count, sizes, title: readTitle(m, doc), isForm, ...rights(m, doc), hasPassword: d.password !== null }, transfer: [sizes.buffer] };
   },
 
-  // Tries the author's password on an open file. Returns whether it may be printed now.
-  allowPrinting(m, { id, password }) {
+  // Tries the author's password on an open file. Returns what may be done with it now, or
+  // null if the password is wrong.
+  unlock(m, { id, password }) {
     const d = docs.get(id);
     const works = d && findPassword(password, (p) => m.EPDF_UnlockOwnerPermissions(d.doc, p));
-    if (!works) return { result: false };
+    if (!works) return { result: null };
     d.password = works; // opens the file as well as the one before did
-    return { result: (m.FPDF_GetDocPermissions(d.doc) & MAY_PRINT) !== 0 };
+    return { result: rights(m, d.doc) };
   },
 
   async render(m, { id, index, width, height }) {
@@ -479,7 +634,7 @@ const handlers = {
     let image;
     try {
       m.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
-      if (d.form) m.FORM_OnAfterLoadPage(page, d.form);
+      if (d.form) showForm(m, d, page);
       m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, RENDER_FLAGS);
       if (d.form) m.FPDF_FFLDraw(d.form, bitmap, page, 0, 0, width, height, 0, RENDER_FLAGS);
       const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0;
@@ -546,12 +701,128 @@ const handlers = {
     }
   },
 
-  // The open file itself, as it was opened, and its password if it has one.
-  bytes(m, { id }) {
+  // The open file with what was filled in, or as it was opened, and its password if it has
+  // one. `breaks` tells that its signature is no longer valid.
+  bytes(m, { id, original = false }) {
     const d = docs.get(id);
     if (!d) return { result: null };
-    const { buffer } = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
-    return { result: { buffer, password: d.password }, transfer: [buffer] };
+    const { bytes, breaks } = d.edited && !original ? filledFile(m, d) : { bytes: m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size), breaks: false };
+    return { result: { buffer: bytes.buffer, password: d.password, breaks }, transfer: [bytes.buffer] };
+  },
+
+  // Which pages have form fields on them, and whether the file has been signed.
+  form(m, { id }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const pages = [];
+    for (let i = 0, count = m.FPDF_GetPageCount(d.doc); i < count; i++) if (hasAnnot(m, d, i, ANNOT_WIDGET)) pages.push(i);
+    return { result: { pages, signed: isSigned(m, d) } };
+  },
+
+  // The fields on a page that can be filled in. `at` is what setField needs. The box is
+  // [x, y, width, height], as fractions of the page. `size` is in points, 0 if it depends on
+  // the text. `works` tells that a script works out the value in other programs: these can
+  // be filled in even if they're locked, or they would stay wrong.
+  fields(m, { id, index }) {
+    const d = docs.get(id), SCALE = 20000, heap = m.pdfium.wasmExports, mem = heap.malloc(16);
+    const f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+    const result = d && withForm(m, d, index, (page) => {
+      const seen = (x, y) => {
+        m.FPDF_PageToDevice(page, 0, 0, SCALE, SCALE, 0, x, y, mem, mem + 4);
+        return [m.pdfium.getValue(mem, 'i32') / SCALE, m.pdfium.getValue(mem + 4, 'i32') / SCALE];
+      };
+      const read = (annot, at) => {
+        const { form } = d, type = m.FPDFAnnot_GetSubtype(annot) === ANNOT_WIDGET ? m.FPDFAnnot_GetFormFieldType(form, annot) : 0;
+        if (type < TICK_BOX || type > TEXT_FIELD || m.FPDFAnnot_GetFlags(annot) & HIDDEN) return null;
+        const flags = m.FPDFAnnot_GetFormFieldFlags(form, annot);
+        const works = type === TEXT_FIELD && m.FPDFAnnot_GetFormAdditionalActionJavaScript(form, annot, ON_CALCULATE, 0, 0) > 2;
+        if ((flags & READ_ONLY && !works) || !m.FPDFAnnot_GetRect(annot, mem)) return null;
+        const [l, t, r, b] = [f(0), f(1), f(2), f(3)], [x0, y0] = seen(l, t), [x1, y1] = seen(r, b);
+        const get = (name, ...which) => readText(m, (ptr, size) => m[name](form, annot, ...which, ptr, size));
+        return {
+          at, type, flags, works,
+          box: [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)],
+          group: m.EPDFAnnot_GetFormFieldObjectNumber(form, annot),
+          label: get('FPDFAnnot_GetFormFieldAlternateName') || get('FPDFAnnot_GetFormFieldName'),
+          value: type === TEXT_FIELD || type === COMBO ? fieldText(m, d, annot) : '',
+          checked: type <= RADIO && m.FPDFAnnot_IsChecked(form, annot),
+          options: type === COMBO || type === LIST ? choicesOf(m, d, annot).map((i) => ({
+            label: get('FPDFAnnot_GetOptionLabel', i), selected: m.FPDFAnnot_IsOptionSelected(form, annot, i),
+          })) : [],
+          size: m.FPDFAnnot_GetFontSize(form, annot, mem) ? f(0) : 0,
+          max: m.FPDFAnnot_GetNumberValue(annot, 'MaxLen', mem) ? f(0) : 0,
+          align: m.EPDFAnnot_GetTextAlignment(annot),
+        };
+      };
+      const items = [];
+      for (let i = 0, n = m.FPDFPage_GetAnnotCount(page); i < n; i++) {
+        const annot = m.FPDFPage_GetAnnot(page, i);
+        if (!annot) continue;
+        const item = read(annot, i);
+        if (item) items.push(item);
+        m.FPDFPage_CloseAnnot(annot);
+      }
+      return items;
+    });
+    heap.free(mem);
+    return { result: result ?? null };
+  },
+
+  // Fills in a field: value is text, or whether it's ticked, or a list of the options picked.
+  // Text can't have characters beyond U+FFFF, which PDFium turns into others.
+  // Returns the text it holds now, whether some of what it holds is `cut` off, and whether fields
+  // `elsewhere`, on any page, may have changed with it.
+  setField(m, { id, index, at, value }) {
+    const d = docs.get(id), heap = m.pdfium.wasmExports;
+    const fill = (page, others) => {
+      const { form } = d, annot = m.FPDFPage_GetAnnot(page, at), type = m.FPDFAnnot_GetFormFieldType(form, annot);
+      const labelOf = (i) => readText(m, (ptr, size) => m.FPDFAnnot_GetOptionLabel(form, annot, i, ptr, size));
+      // What is typed in a list with suggestions can be one of those.
+      const known = type === COMBO && typeof value === 'string' && value ? choicesOf(m, d, annot).find((i) => labelOf(i) === value) : undefined;
+      if (known !== undefined) value = [known];
+      const clear = type === COMBO && !value.length;
+      let isHidden = false;
+      try {
+        if (type === LIST && value.length) isHidden = scrollList(m, d, annot, value, choicesOf(m, d, annot).length);
+        if (clear) clearChoice(m, d, annot, m.EPDFAnnot_GetFormFieldObjectNumber(form, annot), [page, ...others]);
+        else if (!m.FORM_SetFocusedAnnot(form, annot)) throw new Error('This field could not be filled in.');
+        if (clear) { /* done */ } else if (typeof value === 'boolean') {
+          if (m.FPDFAnnot_IsChecked(form, annot) !== value) m.FORM_OnChar(form, page, SPACE, 0);
+        } else if (typeof value === 'string') {
+          if (type === COMBO) m.FORM_OnChar(form, page, SPACE, 0); // or it keeps the option that was picked
+          const size = value.length * 2 + 2, ptr = heap.malloc(size);
+          m.pdfium.stringToUTF16(value, ptr, size);
+          m.FORM_SelectAllText(form, page);
+          m.FORM_ReplaceSelection(form, page, ptr);
+          heap.free(ptr);
+        } else {
+          for (const i of choicesOf(m, d, annot)) {
+            const wanted = value.includes(i);
+            if (m.FPDFAnnot_IsOptionSelected(form, annot, i) !== wanted && (wanted || type === LIST)) m.FORM_SetIndexSelected(form, page, i, wanted);
+          }
+        }
+        m.FORM_ForceToKillFocus(form); // this stores it
+        d.edited = true;
+        const isText = type === TEXT_FIELD || type === COMBO;
+        return {
+          value: isText ? fieldText(m, d, annot) : '',
+          cut: isHidden || isText && isCut(m, annot, (m.FPDFAnnot_GetFormFieldFlags(form, annot) & MULTILINE) !== 0),
+          elsewhere: m.FPDFAnnot_GetFormControlCount(form, annot) > 1,
+        };
+      } finally { m.FPDFPage_CloseAnnot(annot); }
+    };
+    if (!d) return { result: null };
+    // Looking for the other pages loads them all, so it can't be done while this one is.
+    const field = withForm(m, d, index, (page) => {
+      const annot = m.FPDFPage_GetAnnot(page, at), isShared = m.FPDFAnnot_GetFormControlCount(d.form, annot) > 1;
+      const n = m.EPDFAnnot_GetFormFieldObjectNumber(d.form, annot);
+      m.FPDFPage_CloseAnnot(annot);
+      return isShared ? n : 0;
+    });
+    const others = field ? placesOf(m, d, field).filter((i) => i !== index) : [];
+    const result = withForm(m, d, index, (page) => withForms(m, d, others, (pages) => fill(page, pages)));
+    if (!result) throw new Error('This page could not be loaded.');
+    return { result };
   },
 
   // Making a new PDF happens in a worker of its own: `append` once for each file, then
@@ -562,7 +833,7 @@ const handlers = {
     let d = openFile(m, buffer, password);
     const list = pages ?? Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => i);
     const isForm = d.form !== 0 && m.FPDF_GetFormType(d.doc) > 0;
-    const repair = hasPopups(m, d, list);
+    const repair = [...new Set(list)].some((i) => hasAnnot(m, d, i, ANNOT_POPUP));
     let prepared;
     try { prepared = prepare(m, d, new Uint8Array(buffer), list, isForm); } catch (e) { throw new Error(`${name}: ${e.message}`); }
     if (prepared) { closeFile(m, d); d = openFile(m, prepared); }
