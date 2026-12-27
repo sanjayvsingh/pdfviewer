@@ -1,14 +1,29 @@
 import { writePdf } from './pdf-writer.js';
-import { arrange, hit, unitAt, highlight } from './select-text.js';
+import { arrange, hit, unitAt, highlight, ends } from './select-text.js';
 import { parsePages } from './page-list.js';
 import { dropTitle } from './headings.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
-const GAP = 12;
+// Phones and tablets, and windows too small for the whole toolbar, as in style.css.
+const isTouch = matchMedia('(pointer: coarse)').matches;
+// Tablets that ask for the desktop version of websites only say Linux.
+const isAndroid = /Android/.test(navigator.userAgent) || (isTouch && /X11; Linux/.test(navigator.userAgent));
+const isNarrow = matchMedia('(max-width: 700px), (pointer: coarse) and (max-width: 860px), (pointer: coarse) and (max-device-height: 500px)');
+// Android has a manifest of its own, which lists PDF View where files are shared. A share is an
+// upload that sw.js catches on the device. So the app can't be installed before sw.js runs:
+// the file would go to the website instead.
+const manifest = document.querySelector('link[rel="manifest"]');
+if (isAndroid) {
+  manifest.remove();
+  navigator.serviceWorker?.ready.then(() => { manifest.href = 'manifest-phone.webmanifest'; document.head.append(manifest); });
+}
+// Android has these windows too, but its own ways to open and download files work better.
+const hasPickers = !!window.showOpenFilePicker && !isAndroid;
+const GAP = isTouch ? 6 : 12;
+const MAX_PIXELS = isTouch ? 12e6 : 32e6; // per page image, to save memory; beyond this it is stretched slightly
 const PX_PER_PT = 96 / 72;
 const MIN_ZOOM = 0.1, MAX_ZOOM = 6;
-const MAX_PIXELS = 32e6; // per page image; beyond this it is stretched slightly
 
 // ---------- engine ----------
 // Runs engine.js in a background thread. `call` asks it for something; `stop` ends it.
@@ -48,16 +63,22 @@ const docs = [];
 let active = null;
 let nextDoc = 1;
 let opening = Promise.resolve(), waitingToOpen = 0;
+const toOpen = new Set();
 
-// Items are { file } or { handle }. Files open one after another so tabs keep their order.
+// Items are { file } or { handle }, and can have a page to go to. Files open one after another so tabs keep their order.
 function openItems(items, startedAt = performance.now()) {
   waitingToOpen++;
+  for (const item of items) toOpen.add(item);
   opening = opening.then(async () => {
     if ($('notice-action').hidden) $('notice').hidden = true; // clear old errors, keep the update notice
     const failed = [];
     for (const item of items) {
-      try { await openOne(item, startedAt); }
-      catch (e) { failed.push(`${item.handle?.name ?? item.file?.name}: ${e.message}`); }
+      const before = docs.length;
+      try {
+        await openOne(item, startedAt);
+        if (item.page && docs.length > before) goToPage(item.page);
+      } catch (e) { failed.push(`${item.handle?.name ?? item.file?.name}: ${e.message}`); }
+      toOpen.delete(item);
     }
     if (failed.length) notice(failed.join('  '));
   }).finally(() => { waitingToOpen--; });
@@ -86,12 +107,13 @@ async function openOne({ file, handle }, startedAt) {
   scroller.append(sheet);
   const doc = {
     id, name: file.name, title, file, handle, count, sizes, mayPrint, hasPassword, scroller, sheet,
-    fit: 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
+    fit: isTouch ? 'width' : 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
   };
   scroller.addEventListener('scroll', () => {
     if (doc !== active) return;
     refresh();
+    if ($('text-menu').popover === 'manual' && Math.abs(scroller.scrollTop - menuShownAt) > 4) $('text-menu').hidePopover();
     if (drag) dragSelection();
   }, { passive: true });
   scroller.addEventListener('mousedown', startSelection);
@@ -191,7 +213,7 @@ function pickWithInput(use) {
 }
 
 async function pickFiles(use = openItems) {
-  if (!window.showOpenFilePicker) { pickWithInput(use); return; }
+  if (!hasPickers) { pickWithInput(use); return; }
   try {
     const handles = await showOpenFilePicker({
       id: 'pdfs', multiple: true,
@@ -200,6 +222,50 @@ async function pickFiles(use = openItems) {
     use(handles.map((handle) => ({ handle })));
   } catch (e) {
     if (e.name !== 'AbortError') notice(e.message);
+  }
+}
+
+// Files shared from other apps on a phone, which sw.js kept, after those that were open already.
+async function openShared(at, sent) {
+  history.replaceState(null, '', './');
+  waitingToOpen++; // so an update doesn't reload the page meanwhile
+  const keptIn = `shared files ${at}`, items = [];
+  try {
+    const cache = await caches.open(keptIn), kept = await Promise.all((await cache.keys()).map((key) => cache.match(key)));
+    for (const r of kept) {
+      const name = decodeURIComponent(r.headers.get('X-Name')) || 'Shared.pdf';
+      items.push({ file: new File([await r.arrayBuffer()], name, { type: 'application/pdf' }), page: +r.headers.get('X-Page') });
+    }
+  } catch { /* counted below */ } finally { await caches.delete(keptIn).catch(() => {}); }
+  try {
+    await openItems(items, 0);
+    const failed = $('notice').hidden || !$('notice-action').hidden ? '' : `${$('notice-text').textContent}  `;
+    if (!items.length) notice("The shared file didn't arrive. Try sharing it again, or download it and open it from here.");
+    else if (items.length < sent) notice(`${failed}${sent - items.length} of ${sent} files didn't arrive. The phone may be low on storage.`);
+  } finally { waitingToOpen--; }
+}
+
+// Called before a share reloads this window: keeps the files that are open, or about to be,
+// such as one waiting for its password.
+const filesToKeep = () => (inWindow ? docs.length + toOpen.size : 0);
+async function keepOpenFiles(keepIn) {
+  const cache = await caches.open(keepIn), shown = active;
+  const files = docs.map((d) => ({
+    name: d.name, page: (d === shown ? visiblePage() : d.place?.page ?? 0) + 1, read: async () => (await engine('bytes', { id: d.id })).buffer,
+  }));
+  for (const { file, handle, page = 0 } of toOpen) files.push({ name: (file ?? handle).name, page, read: async () => file ?? handle.getFile() });
+  for (const [i, { name, page, read }] of files.entries()) {
+    try {
+      await cache.put(new URL(`open/${i}`, location.href), new Response(await read(), { headers: { 'X-Name': encodeURIComponent(name), 'X-Page': String(page) } }));
+    } catch { /* the new page says how many are missing */ }
+  }
+}
+
+// What an interrupted share left behind.
+async function forgetOldShares() {
+  for (const key of await caches.keys()) {
+    const at = /^shared files (\d+)$/.exec(key)?.[1];
+    if (at && Date.now() - at > 60000) await caches.delete(key);
   }
 }
 
@@ -317,9 +383,11 @@ async function saveNew({ name, inUse, job, button, make, note = '' }) {
   try {
     const blob = await make();
     if (!blob || job.cancelled) return false;
-    if (!window.showSaveFilePicker) {
+    if (!hasPickers) {
       download(name, blob);
-      notice(`${name} is in your browser's downloads${note}.`);
+      notice(`${name} is in your ${isAndroid ? 'downloads' : "browser's downloads"}${note}.`, {
+        label: 'Open', run: () => { $('notice').hidden = true; openItems([{ file: new File([blob], name, { type: 'application/pdf' }) }]); },
+      });
       return true;
     }
     await keepNewer(inUse);
@@ -454,7 +522,7 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['contents', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
+  for (const id of ['contents', 'share', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.title || doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
@@ -506,17 +574,24 @@ function pageAt(d, y) {
 }
 
 // For fitting a whole page, `shown` is the page to fit, if it isn't the one in view.
-function layout(d, shown) {
-  if (!d.count) return;
+function fitZoom(d, fit, shown) {
   const boxW = d.scroller.clientWidth - GAP * 2, boxH = d.scroller.clientHeight - GAP * 2;
-  if (d.fit) {
+  let zoom;
+  if (fit === 'page') {
+    const cur = shown ?? pageAt(d, d.scroller.scrollTop + GAP + 1);
+    zoom = Math.min(boxW / (d.sizes[cur * 2] * PX_PER_PT), boxH / (d.sizes[cur * 2 + 1] * PX_PER_PT));
+  } else {
     let widest = 0;
     for (let i = 0; i < d.count; i++) widest = Math.max(widest, d.sizes[i * 2]);
-    const cur = shown ?? pageAt(d, d.scroller.scrollTop + GAP + 1);
-    let zoom = boxW / (widest * PX_PER_PT);
-    if (d.fit === 'page') zoom = Math.min(boxW / (d.sizes[cur * 2] * PX_PER_PT), boxH / (d.sizes[cur * 2 + 1] * PX_PER_PT));
-    d.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+    zoom = boxW / (widest * PX_PER_PT);
   }
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+}
+
+function layout(d, shown) {
+  if (!d.count) return;
+  const boxW = d.scroller.clientWidth - GAP * 2;
+  if (d.fit) d.zoom = fitZoom(d, d.fit, shown);
   let y = GAP, widest = 0;
   for (let i = 0; i < d.count; i++) {
     d.tops[i] = y;
@@ -527,6 +602,7 @@ function layout(d, shown) {
   d.sheet.style.width = `${Math.max(boxW + GAP * 2, widest + GAP * 2)}px`;
   d.sheetW = Math.max(boxW + GAP * 2, widest + GAP * 2);
   for (const [i, p] of d.mounted) place(d, i, p);
+  if (d === active) placeGrips();
   $('zoom-label').textContent = `${Math.round(d.zoom * 100)}%`;
 }
 
@@ -656,6 +732,184 @@ view.addEventListener('wheel', (e) => {
   setZoom(active.zoom * Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) * 0.002), null, e.clientX - box.left, e.clientY - box.top);
 }, { passive: false });
 
+// ---------- touch ----------
+// The browser scrolls with one finger. Two fingers zoom, and so does tapping twice. Holding
+// a finger on a word selects it, with grips to select more.
+let pointer = 'mouse', pinch = null, hold = null, menuShownAt = 0;
+addEventListener('pointerdown', (e) => {
+  pointer = e.pointerType;
+  if ($('text-menu').popover === 'manual' && !$('text-menu').contains(e.target)) $('text-menu').hidePopover();
+}, true);
+
+const spread = ([a, b]) => ({
+  x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2, size: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+});
+
+view.addEventListener('touchstart', (e) => {
+  pointer = 'touch'; // on Android, a pen is used like a finger
+  endHold();
+  if (!active?.count || e.target.closest('.end')) return;
+  if (e.touches.length === 2) {
+    e.preventDefault();
+    pinch = { ...spread(e.touches), zoom: active.zoom, from: spread(e.touches).size };
+  } else if (e.touches.length === 1) {
+    const { clientX: x, clientY: y } = e.touches[0];
+    const held = hold = { x, y };
+    hold.timer = setTimeout(async () => {
+      const { page, text } = textAt(x, y);
+      if (!text && active.mounted.has(page)) await loadText(active, page);
+      if (hold === held) hold.done = selectWord(x, y); // still held
+    }, 450);
+  }
+}, { passive: false });
+
+view.addEventListener('touchmove', (e) => {
+  if (hold && Math.hypot(e.touches[0].clientX - hold.x, e.touches[0].clientY - hold.y) > 10) endHold();
+  if (!pinch || e.touches.length !== 2 || !active) return;
+  e.preventDefault();
+  const now = spread(e.touches), s = active.scroller, box = s.getBoundingClientRect();
+  setZoom(pinch.zoom * now.size / pinch.from, null, pinch.x - box.left, pinch.y - box.top);
+  s.scrollBy(pinch.x - now.x, pinch.y - now.y);
+  Object.assign(pinch, { x: now.x, y: now.y });
+}, { passive: false });
+
+function endTouch(e) {
+  const { x, y, done } = hold ?? {}, was = hold && active?.count && e.type === 'touchend' && e.cancelable;
+  endHold();
+  if (was) {
+    e.preventDefault(); // no mouse events for this: browsers don't always send them
+    if (!done) tapPage(x, y);
+  }
+  if (!pinch || e.touches.length > 1) return;
+  pinch = null;
+  if (!active?.count) return;
+  // Close to the width of the page, or smaller than a whole page, it settles there.
+  const width = fitZoom(active, 'width');
+  if (Math.abs(active.zoom / width - 1) < 0.06) setZoom(0, 'width');
+  else if (active.zoom < Math.min(width, fitZoom(active, 'page'))) setZoom(0, width < fitZoom(active, 'page') * 1.06 ? 'width' : 'page');
+}
+view.addEventListener('touchend', endTouch, { passive: false });
+view.addEventListener('touchcancel', endTouch);
+
+function endHold() {
+  clearTimeout(hold?.timer);
+  hold = null;
+}
+
+// The text at a point, or close to it, as fingers aren't exact. Null if there is none.
+function textNear(x, y) {
+  for (const [dx, dy] of [[0, 0], [0, -8], [0, 8], [-8, 0], [8, 0]]) {
+    const near = textAt(x + dx, y + dy);
+    if (near.at?.on) return near;
+  }
+  return null;
+}
+
+// Selects the word at a point. Returns whether there is one.
+function selectWord(x, y) {
+  const near = textNear(x, y);
+  if (!near) return false;
+  const [from, to] = unitAt(near.text, near.at, 2);
+  setSelection(active, { page: near.page, i: from }, { page: near.page, i: to }, true);
+  showTouchMenu();
+  return !!active.selection;
+}
+
+// A tap on the selection brings its menu back.
+let lastTap = null;
+function tapPage(x, y) {
+  const d = active, box = d.scroller.getBoundingClientRect(), s = d.selection, now = performance.now();
+  const twice = lastTap && now - lastTap.now < 350 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40;
+  lastTap = twice ? null : { x, y, now };
+  d.scroller.focus({ preventScroll: true });
+  if (twice) {
+    const width = fitZoom(d, 'width');
+    if (d.zoom < width * 1.5) setZoom(width * 2, null, x - box.left, y - box.top); else setZoom(0, 'width', x - box.left, y - box.top);
+    return;
+  }
+  const near = s?.grips && textNear(x, y), here = near && { page: near.page, i: near.at.char };
+  if (near && !before(here, s.from) && before(here, s.to)) showTouchMenu(); else setSelection(d, null);
+}
+
+// The grips stay in the window while one is dragged, so they aren't part of a page.
+const grips = ['from', 'to'].map((end) => {
+  const grip = document.createElement('div');
+  grip.className = `end ${end}`;
+  grip.hidden = true;
+  grip.addEventListener('pointerdown', (e) => {
+    const d = active, s = d?.selection;
+    if (!s || drag) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const other = end === 'from' ? s.to : s.from, box = grip.getBoundingClientRect();
+    // The finger is below the letters it selects.
+    drag = { doc: d, clicks: 1, grips: true, from: other, to: other, dx: e.clientX - (box.left + box.width / 2), dy: e.clientY - box.top + grip.up };
+    drag.x = e.clientX - drag.dx;
+    drag.y = e.clientY - drag.dy;
+  });
+  grip.addEventListener('pointermove', (e) => { if (drag?.grips) moveDragTo(e.clientX - drag.dx, e.clientY - drag.dy); });
+  for (const type of ['pointerup', 'pointercancel']) {
+    grip.addEventListener(type, () => {
+      if (!drag?.grips) return;
+      endDrag();
+      showTouchMenu();
+    });
+  }
+  return grip;
+});
+
+function placeGrips() {
+  const d = active, s = d?.selection;
+  grips.forEach((grip, n) => {
+    const spot = s?.grips && gripSpot(d, n);
+    if (!spot) { if (!drag?.grips || !s) grip.hidden = true; return; }
+    grip.hidden = false;
+    grip.up = spot.up;
+    grip.classList.toggle('flip', spot.dir === 2);
+    grip.style.left = `${spot.x}px`;
+    grip.style.top = `${spot.y}px`;
+    if (grip.parentNode !== d.sheet) d.sheet.append(grip);
+  });
+}
+
+// Where the first or last line of the selection begins or ends, within the sheet.
+function gripSpot(d, n) {
+  const { from, to } = d.selection, { page } = n ? to : from, text = d.mounted.get(page)?.text;
+  const spot = text && ends(text, page === from.page ? from.i : 0, page === to.page ? to.i : ALL)?.[n];
+  if (!spot) return null;
+  const { x, y, up, height, dir } = spot, scale = PX_PER_PT * d.zoom;
+  return { x: (d.sheetW - pageW(d, page)) / 2 + x * scale, y: d.tops[page] + y * scale, up: up * scale, height: height * scale, dir };
+}
+
+// Above the selection if there is room, or else below it.
+function showTouchMenu() {
+  const d = active, first = d?.selection && gripSpot(d, 0), last = d?.selection && gripSpot(d, 1);
+  if (!d?.selection) return;
+  const box = d.scroller.getBoundingClientRect(), menu = $('text-menu');
+  const top = first ? box.top + first.y - first.height - d.scroller.scrollTop : box.top;
+  const bottom = last ? box.top + last.y - d.scroller.scrollTop : box.bottom;
+  menuShownAt = d.scroller.scrollTop;
+  $('menu-copy').disabled = false;
+  if (!menu.matches(':popover-open')) {
+    menu.popover = 'manual'; // otherwise the browser closes it at the end of the tap that opened it
+    menu.showPopover();
+    watchBack('menu', true, () => menu.hidePopover());
+  }
+  const x = box.left + (first ? first.x - d.scroller.scrollLeft : box.width / 2);
+  const y = top - menu.offsetHeight - 10 > box.top ? top - menu.offsetHeight - 10 : bottom + 44;
+  menu.style.left = `${Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8))}px`;
+}
+
+// The phone's Back button closes what is open, instead of leaving the app.
+const watchers = {};
+function watchBack(name, open, close) {
+  if (!isTouch || !window.CloseWatcher || open === !!watchers[name]) return;
+  if (!open) { watchers[name].destroy(); delete watchers[name]; return; }
+  watchers[name] = new CloseWatcher();
+  watchers[name].onclose = () => { delete watchers[name]; close(); };
+}
+
 new ResizeObserver(() => {
   const d = active;
   if (!d?.count) return;
@@ -672,7 +926,6 @@ function goToPage(n) {
 
 // ---------- contents: the file's bookmarks, or else its headings ----------
 // Looked up when the panel is first opened, and kept as doc.contents: { items, status }.
-const isNarrow = matchMedia('(max-width: 640px)'); // as in style.css
 // An item with subheadings has `more`, and `open` while they show.
 const SHORT_LIST = 20;
 let contentsOpen = false, listed = null, rows = []; // the contents in the panel, and their elements
@@ -689,6 +942,7 @@ function showContents() {
   $('contents').ariaExpanded = String(open);
   $('contents-panel').hidden = !open;
   $('contents-shade').hidden = !open || !isNarrow.matches;
+  watchBack('contents', open && isNarrow.matches, () => openContents(false));
   if (!open) return;
   if (!d.contents) findContents(d);
   $('contents-status').textContent = d.contents.status;
@@ -840,6 +1094,7 @@ function openFind() {
   if (!active) return;
   $('find-bar').hidden = false;
   $('find').ariaPressed = 'true';
+  watchBack('find', true, closeFind);
   $('find-text').focus();
   $('find-text').select();
   if ($('find-text').value && find?.doc !== active) runFind(false);
@@ -850,6 +1105,7 @@ function closeFind() {
   findTimer = 0;
   find = null;
   $('find-bar').hidden = true;
+  watchBack('find', false);
   $('find').ariaPressed = 'false';
   clearMarks();
   active?.scroller.focus({ preventScroll: true });
@@ -987,6 +1243,7 @@ $('find-text').onkeydown = (e) => {
   if (e.key !== 'Enter') return;
   e.preventDefault();
   if (findTimer) runFind(true); else stepFind(e.shiftKey ? -1 : 1);
+  if (isTouch) $('find-text').blur(); // puts the keyboard away
 };
 
 // ---------- selecting and copying text ----------
@@ -1002,6 +1259,7 @@ function loadText(d, i) {
     p.text = arrange(r ?? { codes: [], boxes: [], dirs: [] });
     if (d.mounted.get(i) !== p) return;
     drawSelection(d, i);
+    if (d === active) placeGrips();
     if (drag && d === active) dragSelection();
   }).catch(() => {}); // a damaged page has already been reported
   return p.textJob;
@@ -1016,9 +1274,10 @@ function textAt(clientX, clientY) {
   return { page, text: p.text, at: hit(p.text, (x - (d.sheetW - pageW(d, page)) / 2) / scale, (y - d.tops[page]) / scale) };
 }
 
-function setSelection(d, from, to) {
-  d.selection = from && before(from, to) ? { from, to } : null;
+function setSelection(d, from, to, withGrips = !!drag?.grips) {
+  d.selection = from && before(from, to) ? { from, to, grips: withGrips } : null;
   for (const i of d.mounted.keys()) drawSelection(d, i);
+  if (d === active) placeGrips();
 }
 
 function drawSelection(d, i) {
@@ -1042,6 +1301,7 @@ function drawSelection(d, i) {
 function startSelection(e) {
   const d = active, box = d.scroller.getBoundingClientRect();
   if (e.button || e.clientX >= box.left + d.scroller.clientWidth || e.clientY >= box.top + d.scroller.clientHeight) return; // a scrollbar
+  if (pointer === 'touch') return; // see tapPage
   e.preventDefault();
   getSelection().removeAllRanges();
   d.scroller.focus({ preventScroll: true });
@@ -1070,8 +1330,12 @@ function anchorDrag(page, text, at) {
 
 function moveDrag(e) {
   if (!(e.buttons & 1)) { endDrag(); return; } // released outside the window
-  drag.x = e.clientX;
-  drag.y = e.clientY;
+  moveDragTo(e.clientX, e.clientY);
+}
+
+function moveDragTo(x, y) {
+  drag.x = x;
+  drag.y = y;
   dragSelection();
   if (!drag.timer) scrollDrag();
 }
@@ -1082,14 +1346,17 @@ function dragSelection() {
   if (!drag.from) anchorDrag(page, text, at);
   const [start, end] = at ? unitAt(text, at, drag.clicks) : [0, 0];
   const from = { page, i: start }, to = { page, i: end };
-  setSelection(drag.doc, before(from, drag.from) ? from : drag.from, before(drag.to, to) ? to : drag.to);
+  const [first, last] = [before(from, drag.from) ? from : drag.from, before(drag.to, to) ? to : drag.to];
+  if (drag.grips && !before(first, last)) return; // at least one letter
+  setSelection(drag.doc, first, last);
 }
 
-// Keeps scrolling while the mouse is held past the edge of the pages.
+// Keeps scrolling while the mouse is held past the edge of the pages, or a finger near it.
 function scrollDrag() {
   const s = drag.doc.scroller, box = s.getBoundingClientRect();
   const past = (v, lo, hi) => (v < lo ? v - lo : v > hi ? v - hi : 0);
-  const dx = past(drag.x, box.left, box.left + s.clientWidth), dy = past(drag.y, box.top, box.top + s.clientHeight);
+  const near = drag.grips ? 32 : 0;
+  const dx = past(drag.x, box.left, box.left + s.clientWidth), dy = past(drag.y, box.top + near, box.top + s.clientHeight - near * 2);
   drag.timer = dx || dy ? requestAnimationFrame(scrollDrag) : 0;
   const speed = (v) => Math.sign(v) * Math.min(60, Math.ceil(Math.abs(v) / 4));
   if (dx || dy) s.scrollBy(speed(dx), speed(dy));
@@ -1109,7 +1376,7 @@ function showTextCursor(e) {
 }
 
 function selectAll() {
-  if (active?.count) setSelection(active, { page: 0, i: 0 }, { page: active.count - 1, i: ALL });
+  if (active?.count) setSelection(active, { page: 0, i: 0 }, { page: active.count - 1, i: ALL }, pointer === 'touch');
 }
 
 async function readSelection(d) {
@@ -1138,8 +1405,10 @@ async function copySelection() {
 
 function openTextMenu(e) {
   e.preventDefault();
+  if (pointer === 'touch') return; // see selectWord
   $('menu-copy').disabled = !active.selection;
   const menu = $('text-menu');
+  menu.popover = 'auto';
   menu.showPopover();
   menu.style.left = `${Math.max(0, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
   menu.style.top = `${Math.max(0, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`;
@@ -1150,9 +1419,10 @@ $('text-menu').onkeydown = (e) => {
   e.preventDefault();
   [...$('text-menu').querySelectorAll('button:enabled')].find((b) => b !== document.activeElement)?.focus();
 };
+$('text-menu').addEventListener('toggle', (e) => { if (e.newState === 'closed') watchBack('menu', false); });
 $('text-menu').oncontextmenu = (e) => e.preventDefault();
 $('menu-copy').onclick = () => { $('text-menu').hidePopover(); copySelection(); };
-$('menu-all').onclick = () => { $('text-menu').hidePopover(); selectAll(); };
+$('menu-all').onclick = () => { $('text-menu').hidePopover(); selectAll(); if (pointer === 'touch') showTouchMenu(); };
 
 // ---------- removing backgrounds: the preview is the page itself, redrawn clean ----------
 let exporting = null;
@@ -1400,8 +1670,8 @@ if (!$('paper').value) $('paper').value = 'Letter';
 
 function printDoc() {
   if (!active) return;
-  if (!navigator.pdfViewerEnabled) {
-    notice('Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
+  if (isAndroid ? !canShare() : !navigator.pdfViewerEnabled) {
+    notice(isAndroid ? "This browser can't print PDFs." : 'Printing needs the browser\'s PDF viewer. In Chrome settings, search "PDF documents" and choose "Open PDFs in Chrome".');
     return;
   }
   if (!active.mayPrint) {
@@ -1414,6 +1684,7 @@ function printDoc() {
   $('print-go').disabled = false;
   $('print-go').textContent = 'Continue';
   $('print-clean').hidden = !printing.clean;
+  $('print-share').hidden = !isAndroid;
   checkPaper();
   $('print-dialog').showModal();
   $('print-go').focus();
@@ -1472,13 +1743,37 @@ $('print-form').onsubmit = async (e) => {
     const copy = await engine('layout', { buffer, password, paper: PAPERS[paper], mode }, [buffer]);
     if (job.cancelled) return;
     $('print-dialog').close();
-    sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));
+    if (isAndroid) share(doc.name, copy ?? file); else sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));
   } catch (err) {
     if (job.cancelled) return;
     $('print-dialog').close();
     notice(`Could not print: ${err.message}`);
   }
 };
+
+// ---------- sharing: also how Android prints ----------
+const asFile = (name, data) => new File([data], `${baseName(name)}.pdf`, { type: 'application/pdf' });
+const canShare = () => !!navigator.canShare?.({ files: [asFile('a', 'a')] });
+
+async function share(name, data) {
+  const files = [asFile(name, data)], tapped = navigator.userActivation?.isActive;
+  try { await navigator.share({ files }); } catch (e) {
+    if (e.name === 'AbortError') return;
+    // It has to be soon after a tap, so ask for another.
+    if (e.name === 'NotAllowedError' && !tapped) notice(`${name} is ready.`, { label: 'Continue', run: () => { $('notice').hidden = true; share(name, data); } });
+    else notice(`Could not share ${name}: ${e.name === 'NotAllowedError' ? 'the browser refused. The file may be too large.' : e.message}`);
+  }
+}
+
+async function shareDoc() {
+  const doc = active;
+  try {
+    const file = await engine('bytes', { id: doc.id });
+    if (file) await share(doc.name, file.buffer);
+  } catch (e) { notice(`Could not share ${doc.name}: ${e.message}`); }
+}
+$('share').hidden = !isTouch || !canShare();
+$('share').onclick = shareDoc;
 
 function sendToPrinter(blob) {
   printFrame?.remove();
@@ -1515,8 +1810,35 @@ $('page').onkeydown = (e) => {
   if (n) goToPage(n); else refresh();
 };
 
+// In a small window, the buttons that don't fit are listed in a menu.
+const MORE = ['share', 'print', 'clean', 'extract', 'merge', 'zoom-in', 'zoom-out', 'fit-width', 'fit-page', 'about'];
+$('more-menu').addEventListener('beforetoggle', (e) => {
+  if (e.newState !== 'open') return;
+  $('more-menu').style.top = `${Math.min($('more').getBoundingClientRect().bottom, innerHeight / 4)}px`;
+  $('more-menu').replaceChildren(...MORE.filter((id) => !$(id).hidden).map((id) => {
+    const button = document.createElement('button'), label = document.createElement('span');
+    label.textContent = $(id).ariaLabel;
+    button.role = id === 'clean' ? 'menuitemcheckbox' : 'menuitem';
+    if (id === 'clean') button.ariaChecked = $(id).ariaPressed;
+    button.disabled = $(id).disabled;
+    button.append($(id).firstElementChild.cloneNode(true), label);
+    button.onclick = () => { if (!id.startsWith('zoom')) $('more-menu').hidePopover(); $(id).click(); };
+    return button;
+  }));
+});
+$('more-menu').onkeydown = (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const buttons = [...$('more-menu').querySelectorAll('button:enabled')];
+  buttons.at((buttons.indexOf(document.activeElement) + step) % buttons.length)?.focus();
+};
+isNarrow.addEventListener('change', () => { if ($('more-menu').matches(':popover-open')) $('more-menu').hidePopover(); });
+
 addEventListener('keydown', (e) => {
   if ($('text-menu').matches(':popover-open')) {
+    // On touch screens, `watchers` or this closes it; otherwise the browser does.
+    if (e.key === 'Escape' && $('text-menu').popover === 'manual' && !watchers.menu) $('text-menu').hidePopover();
     if (!e.ctrlKey) return; // the menu's own keys
     $('text-menu').hidePopover();
   }
@@ -1524,7 +1846,7 @@ addEventListener('keydown', (e) => {
     if (e.key === 'F3') {
       e.preventDefault();
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && !$('more-menu').matches(':popover-open') && !Object.keys(watchers).length) {
       if (contentsOpen && isNarrow.matches) $('contents-close').click();
       else if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
     }
@@ -1555,13 +1877,21 @@ addEventListener('keydown', (e) => {
 // Shown while no file is open: how to install, or how to make PDF View open PDFs.
 let installPrompt = null, installed = false;
 const inWindow = matchMedia('(display-mode: standalone)').matches;
+if (isAndroid && inWindow) navigator.storage?.persist?.(); // so the browser doesn't clear it to save space
 
 function showGetApp() {
   const offline = navigator.serviceWorker?.controller
     ? ' It works without the internet too.' : ' Keep this page open while it gets ready to work without the internet…';
   const setDefault = 'To open PDFs by double-clicking them, right-click any PDF in File Explorer and choose Open with > Choose another app > PDF View > Always.';
+  const sharing = 'To open a PDF from another app, share it and pick PDF View.';
   let text;
-  if (inWindow) text = localStorage.getItem('pdf-view-opens-pdfs') ? '' : setDefault;
+  if (isAndroid) {
+    if (inWindow) text = sharing;
+    else if (installed) text = `PDF View is installed, with an icon among your apps. ${sharing}${offline}`;
+    else if (installPrompt) text = `It gets its own icon, and your files never leave this device. ${sharing}${offline}`;
+    else text = "To install PDF View, look for Install or Add to Home screen in the browser's menu. If you have installed it already, open it from its icon.";
+  } else if (isTouch && !('onbeforeinstallprompt' in window)) text = inWindow ? '' : "To install PDF View, look for Add to Home Screen in the browser's menu or under Share.";
+  else if (inWindow) text = localStorage.getItem('pdf-view-opens-pdfs') ? '' : setDefault;
   else if (installed) text = `PDF View is installed. ${setDefault}${offline}`;
   else if (installPrompt) text = `It gets its own window and Start menu entry, and your files never leave this computer.${offline}`;
   else if ('onbeforeinstallprompt' in window) text = "To install PDF View, use the install icon at the end of the address bar, or look for Install in the browser's menu. If you have installed it already, open it from the Start menu.";
@@ -1570,6 +1900,7 @@ function showGetApp() {
   $('get-app-text').textContent = text;
   $('get-app').hidden = !text;
 }
+if (isTouch) { $('drop-hint').hidden = true; $('open-empty').textContent = 'Choose files'; }
 showGetApp();
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; showGetApp(); });
 addEventListener('appinstalled', () => { installPrompt = null; installed = true; showGetApp(); });
@@ -1660,9 +1991,15 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
     if (data.build) showVersion(data.build);
     if (data === 'in use?') ports[0].postMessage(isBusy());
+    if (data === 'files to keep?') ports[0].postMessage(filesToKeep());
+    if (data.keepIn) keepOpenFiles(data.keepIn).catch(() => {}).then(() => ports[0].postMessage('done'));
   });
   navigator.serviceWorker.controller?.postMessage('build');
   // Opening a file comes first.
   setTimeout(checkForUpdate, hadApp ? 3000 : 0);
   setInterval(checkForUpdate, CHECK_EVERY);
 }
+
+const shared = new URLSearchParams(location.search);
+if (shared.has('shared')) openShared(shared.get('shared'), +shared.get('files'));
+if (isAndroid) forgetOldShares().catch(() => {});

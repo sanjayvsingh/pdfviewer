@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows. It opens files in tabs, prints them, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -20,8 +20,8 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Extract pages (such as `1,3,6-8`) into a new PDF | Working |
 | Merge several PDFs into one | Working |
 | Password-protected files | Working |
+| Phones: layout, touch, opening shared files | Working |
 | Fill in forms | Planned |
-| Phone layout | Planned |
 
 Editing, annotations, signatures and OCR are deliberately left out.
 
@@ -34,7 +34,15 @@ PDF View is now in the Start menu, and works without the internet.
 
 The page also works in Firefox, but Firefox can't install it. There, new files go to the browser's downloads instead of asking where to save.
 
-### Make it your default PDF app
+### On an Android phone
+
+1. Open **[sanjayvsingh.github.io/pdfviewer](https://sanjayvsingh.github.io/pdfviewer/)** in Chrome on the phone.
+2. Tap **Install PDF View**.
+3. To open a PDF from another app, share it and pick **PDF View**.
+
+Android doesn't let web apps be the default app for a type of file, so tapping a PDF still opens it in another app.
+
+### Make it your default PDF app on Windows
 
 1. Right-click any PDF in File Explorer and choose **Open with > Choose another app**.
 2. Pick **PDF View** and click **Always**.
@@ -64,6 +72,17 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Ctrl++` / `Ctrl+-`, or `Ctrl` + mouse wheel | Zoom in / out |
 | `Ctrl+0` | Fit width |
+
+### On a phone
+
+Pages fill the width of the screen. Buttons that don't fit in the toolbar are in the **⋮** menu.
+
+- **Zoom:** pinch with two fingers, or tap twice to zoom in and out again.
+- **Select text:** hold a finger on a word, then drag the blue dots to select more. **Copy** and **Select all** appear beside it.
+- **Contents:** the list lies over the page, and closes once you pick a section or press Back.
+- **Share:** **⋮ > Share** sends the file to another app.
+- **Print:** Android prints from its sharing window. Pick the paper size in PDF View, then choose **Print** there.
+- **New files,** from extracting, merging or removing backgrounds, go to the phone's downloads.
 
 ### Password-protected files
 
@@ -152,10 +171,11 @@ Open PDF View, click the **⋮** menu in its title bar, and choose **Uninstall P
 
 ## Privacy
 
-- PDFs are read and drawn on your computer.
+- PDFs are read and drawn on your computer or phone.
 - Once the offline copy is made, on the first visit, a content security policy blocks the app from connecting to any other site.
 - There is no tracking, account or telemetry.
 - The app comes from GitHub Pages, so GitHub sees that a computer looked for an update, as with any website. It sees nothing about your files.
+- On Android, files you share to PDF View are caught by the offline copy and stay on the phone. If you clear the site's data in Chrome, that copy is gone, so open PDF View once before you share a file to it again. Otherwise Android sends the file to the website, which rejects it.
 
 ## How it works
 
@@ -182,8 +202,9 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
 | `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
-| `app/sw.js` | Keeps the offline copy |
+| `app/sw.js` | Keeps the offline copy, and takes in files shared on a phone |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
+| `app/manifest-phone.webmanifest` | The same for Android, with sharing instead of file association |
 | `app/icons/` | App icon: `icon.svg` is the original, the PNGs are made from it |
 | `app/update.*` | The page `update.cmd` opens. It isn't on the website |
 | `app/vendor/pdfium/` | PDFium and its licenses |
@@ -226,6 +247,6 @@ To undo a bad release, revert the change and release it with a new, higher versi
 
 PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
 
-The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents icons are `toc` and `chevron_right` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
+The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents, share and menu icons are `toc`, `chevron_right`, `share` and `more_vert` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
 
 © Sanjay Singh, 2026

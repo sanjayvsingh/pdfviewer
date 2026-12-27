@@ -51,6 +51,7 @@ self.addEventListener('activate', (e) => e.waitUntil((async () => {
 
 self.addEventListener('fetch', (e) => {
   const { origin, pathname } = new URL(e.request.url), url = origin + pathname;
+  if (e.request.method === 'POST' && url === urlOf('share')) { e.respondWith(takeShared(e.request)); return; }
   if (!urls.has(url)) return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
@@ -58,19 +59,47 @@ self.addEventListener('fetch', (e) => {
   })());
 });
 
+// Files shared from other apps on a phone. They are kept until the page picks them up, in
+// openShared, main.js. The app's window reloads for this, so it adds the files it has open.
+async function takeShared(request) {
+  const at = Date.now(), keepIn = `shared files ${at}`;
+  let files = [], sent = 1, open = 0; // sent is 1 if they can't be read, so that counts as missing
+  try {
+    files = (await request.formData()).getAll('files').filter((file) => file.size);
+    sent = files.length;
+  } catch { /* the open files are still kept */ }
+  try {
+    const windows = await self.clients.matchAll({ type: 'window' });
+    await Promise.all(windows.map(async (client) => {
+      const count = await ask(client, 'files to keep?', 2000);
+      if (!count) return;
+      open += count; // even if copying them takes too long, so the page can say some are missing
+      await ask(client, { keepIn }, 20000);
+    }));
+    const cache = await caches.open(keepIn);
+    for (const [i, file] of files.entries()) {
+      await cache.put(urlOf(`shared/${i}`), new Response(file, { headers: { 'X-Name': encodeURIComponent(file.name) } }));
+    }
+  } catch { /* the page is told how many there were, and says so if some are missing */ }
+  return Response.redirect(urlOf(`./?shared=${at}&files=${sent + open}`), 303);
+}
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Asks a window something. A tab the browser put to sleep doesn't answer.
+function ask(client, question, patience) {
+  const { port1, port2 } = new MessageChannel();
+  const answer = new Promise((resolve) => { port1.onmessage = ({ data }) => resolve(data); });
+  client.postMessage(question, [port2]);
+  return Promise.race([answer, wait(patience)]);
+}
 
 // After the app window closed: takes over, unless another window has files open.
 async function takeOverIfIdle() {
   // It may be a refresh. Let that finish loading, so it doesn't get files of both versions.
   await wait(1500);
   const others = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const answers = await Promise.all(others.map((client) => {
-    const { port1, port2 } = new MessageChannel();
-    const answer = new Promise((resolve) => { port1.onmessage = ({ data }) => resolve(data); });
-    client.postMessage('in use?', [port2]);
-    return Promise.race([answer, wait(1000)]); // a tab the browser put to sleep doesn't answer
-  }));
+  const answers = await Promise.all(others.map((client) => ask(client, 'in use?', 1000)));
   if (!answers.includes(true)) await self.skipWaiting();
 }
 

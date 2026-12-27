@@ -1,0 +1,21 @@
+{
+  "name": "PDF View",
+  "short_name": "PDF View",
+  "description": "A small, fast PDF viewer that runs entirely on your device.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#e9eaec",
+  "theme_color": "#f7f7f8",
+  "icons": [
+    { "src": "icons/pdf-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/pdf-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/pdf-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "share_target": {
+    "action": "share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "files": [{ "name": "files", "accept": ["application/pdf", ".pdf"] }] }
+  }
+}

@@ -131,6 +131,22 @@ export function highlight({ boxes, lines }, from, to) {
   return rects;
 }
 
+// Where characters from..to begin and end, on the page. x and y are where a grip goes, below
+// the line, and `up` is how far above that the middle of the line is. Null if there are none.
+export function ends({ boxes, lines }, from, to) {
+  const inside = lines.filter((line) => Math.max(line.start, from) < Math.min(line.end, to));
+  if (!inside.length) return null;
+  return [inside[0], inside.at(-1)].map((line, n) => {
+    const { dir, across: [near, far] } = line;
+    let edge = n ? -Infinity : Infinity;
+    for (let i = Math.max(line.start, from); i < Math.min(line.end, to); i++) {
+      edge = n ? Math.max(edge, along(boxes, i * 4, dir)[1]) : Math.min(edge, along(boxes, i * 4, dir)[0]);
+    }
+    if (dir > 1) edge = -edge; // read from right to left, or upwards
+    return dir % 2 ? { x: (near + far) / 2, y: edge, up: 0, height: 0, dir } : { x: edge, y: far, up: (far - near) / 2, height: far - near, dir };
+  });
+}
+
 // Characters as text for the clipboard, with a line break wherever the page has one.
 export function toText(codes, from, to) {
   let text = '';
