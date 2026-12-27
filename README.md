@@ -44,6 +44,8 @@ The page also works in Firefox, but Firefox can't install it. There, new files g
 
 Files open with the whole page fitted to the window. Open them by double-clicking them in File Explorer, dropping them on the window, clicking **Open**, or copying them in File Explorer and pasting them into PDF View. A file you open while PDF View is running is added as a tab in the same window.
 
+The tabs show file names. The title of the window, or of the browser tab, is the document's own title if it has a useful one, or else the file name.
+
 | Shortcut | Action |
 |---|---|
 | `Ctrl+O` | Open files |
@@ -81,7 +83,7 @@ The list comes from the best source the file has:
 2. Headings marked as such in the file. Word, Google Docs and Chrome can do this when they save a PDF.
 3. Text that looks like a heading, because it is larger, bolder or numbered. The panel says when it does this, because some headings may be missing or wrong.
 
-PDF View only looks for headings when you open the panel. A scan needs a text layer.
+If the list starts with the document's title, and the window already shows it, PDF View leaves it out. PDF View only looks for headings when you open the panel. A scan needs a text layer.
 
 ### Find text
 

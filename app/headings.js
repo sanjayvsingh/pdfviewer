@@ -182,6 +182,25 @@ export function findHeadings(all, usage, pages) {
   }));
 }
 
+// Leaves out the document's title, which may be split over the first few items. What was
+// under it moves up a level. In a merged file it can be one of several parts, so it stays.
+export function dropTitle(items, title) {
+  const plain = (text) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
+  const whole = plain(title);
+  let start = '', left = items;
+  while (left.length) {
+    const [first, ...others] = left;
+    start += plain(first.title);
+    if (!start || !whole.startsWith(start)) return items;
+    let end = others.findIndex((item) => item.level <= first.level);
+    if (end < 0) end = others.length;
+    if (end > 0 && others.some((item, i) => i > end && item.level > first.level)) return items;
+    left = others.map((item, i) => (i < end ? { ...item, level: item.level - 1 } : item));
+    if (start === whole) return left;
+  }
+  return items;
+}
+
 // Starts at level 0, and never skips a level on the way down.
 export function tidyLevels(items) {
   const open = []; // the levels, as given, that the current item is inside

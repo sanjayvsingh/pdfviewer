@@ -94,6 +94,14 @@ function readText(m, get) {
   return text.replace(/[\s\0-\x1f]+/g, ' ').trim();
 }
 
+// Many programs fill in a file name, or nothing useful, as the title.
+const NO_TITLE = /^(microsoft (office )?(word|excel|powerpoint|publisher|visio) -.*|untitled( (document|presentation|spreadsheet|design|page))?[ \d-]*|(document|presentation|book|slide) ?\d*|powerpoint presentation|.*\.(pdf|docx?|docm|dotx?|rtf|odt|txt|xlsx?|xlsm|csv|pptx?|od[sp]|md|jpe?g|png|gif|tiff?|bmp|pub|html?|tex|dvi|e?ps|indd|qxd|psd|cdr|wpd|pages|dwg|vsdx?|tmp))$/i;
+
+function readTitle(m, doc) {
+  const title = readText(m, (ptr, size) => m.FPDF_GetMetaText(doc, 'Title', ptr, size));
+  return /[\p{L}\p{N}]/u.test(title) && !NO_TITLE.test(title) ? title : '';
+}
+
 // How far down a page a bookmark points, as a fraction of its height as seen.
 function placeOnPage(m, doc, page, dest, mem) {
   const f = (i) => m.pdfium.getValue(mem + i * 4, 'float'), has = (i) => m.pdfium.getValue(mem + i * 4, 'i32') !== 0;
@@ -449,7 +457,7 @@ const handlers = {
     heap.free(out);
     docs.set(id, d);
     const mayPrint = (m.FPDF_GetDocPermissions(doc) & MAY_PRINT) !== 0;
-    return { result: { count, sizes, mayPrint, hasPassword: d.password !== null }, transfer: [sizes.buffer] };
+    return { result: { count, sizes, title: readTitle(m, doc), mayPrint, hasPassword: d.password !== null }, transfer: [sizes.buffer] };
   },
 
   // Tries the author's password on an open file. Returns whether it may be printed now.

@@ -1,6 +1,7 @@
 import { writePdf } from './pdf-writer.js';
 import { arrange, hit, unitAt, highlight } from './select-text.js';
 import { parsePages } from './page-list.js';
+import { dropTitle } from './headings.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -74,7 +75,7 @@ async function openOne({ file, handle }, startedAt) {
   const id = nextDoc++;
   const opened = await openInEngine(file.name, id, buffer);
   if (!opened) return; // no password given
-  const { count, sizes, mayPrint, hasPassword } = opened;
+  const { count, sizes, title, mayPrint, hasPassword } = opened;
   startedAt = Math.max(startedAt, lastAsked); // don't count typing a password, for this file or one before it
 
   const scroller = document.createElement('div');
@@ -84,7 +85,7 @@ async function openOne({ file, handle }, startedAt) {
   sheet.className = 'sheet';
   scroller.append(sheet);
   const doc = {
-    id, name: file.name, file, handle, count, sizes, mayPrint, hasPassword, scroller, sheet,
+    id, name: file.name, title, file, handle, count, sizes, mayPrint, hasPassword, scroller, sheet,
     fit: 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
   };
@@ -454,7 +455,7 @@ function activate(doc) {
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
   for (const id of ['contents', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
-  document.title = doc ? doc.name : 'PDF View';
+  document.title = doc ? doc.title || doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
   showCleanBar();
@@ -758,8 +759,9 @@ async function findContents(d) {
   try {
     const own = await engine('bookmarks', { id: d.id });
     if (!own) return; // closed
-    c.items = nest(own);
-    const useful = own.filter((item) => item.page !== null).length;
+    const marks = dropTitle(own, d.title); // the title only shows if there is nothing else
+    c.items = nest(marks.length ? marks : own);
+    const useful = marks.filter((item) => item.page !== null).length;
     if (useful > 1) { show(''); return; }
     // None, ones that don't lead anywhere, or a single one, such as the file's name.
     let r;
@@ -768,8 +770,9 @@ async function findContents(d) {
       if (!r) return;
       if (!r.items) show(`Looking for headings… ${Math.floor((r.next / d.count) * 100)}%`);
     }
-    if (r.items.length ? r.items.length <= useful : own.length) { show(''); return; }
-    c.items = nest(r.items);
+    const headings = dropTitle(r.items, d.title);
+    if (own.length && headings.length <= useful) { show(''); return; }
+    c.items = nest(headings.length ? headings : r.items);
     show(!r.items.length ? (r.chars ? 'No bookmarks or headings found.' : "This file has no text to find headings in. It's probably a scan.")
       : r.guessed ? 'These headings were found by how they look, so some may be missing or wrong.' : '');
   } catch (e) { show(`Could not read the contents: ${e.message}`); }
