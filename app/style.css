@@ -101,13 +101,20 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #contents-status { margin: 0; padding: 2px 14px 8px; color: var(--muted); font-size: 12px; }
 #contents-status:empty { display: none; }
 #contents-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 0 6px 8px; list-style: none; }
-#contents-list button { display: block; width: 100%; padding: 5px 8px; text-align: left; line-height: 1.35; overflow-wrap: anywhere; }
-#contents-list button:disabled { opacity: 1; color: var(--muted); }
+#contents-list { --row: 29px; --fold: 22px; }
+#contents-list li { position: relative; --indent: calc(min(var(--level), 6) * 14px); }
+#contents-list .name { display: block; width: 100%; min-height: var(--row); padding: 5px 8px 5px calc(8px + var(--indent)); text-align: left; line-height: 1.35; overflow-wrap: anywhere; }
+#contents-list.nested .name { padding-left: calc(4px + var(--fold) + var(--indent)); }
+#contents-list .nowhere { opacity: 1; color: var(--muted); }
+#contents-list .fold { position: absolute; top: 0; left: calc(3px + var(--indent)); display: flex; align-items: center; justify-content: center; width: var(--fold); height: var(--row); padding: 0; color: var(--muted); }
+#contents-list .fold:hover { background: none; color: var(--text); }
+#contents-list .fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 #contents-list [aria-current] { background: var(--hover); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
 /* No room for both, so the contents lie over the page and close once they've been used. */
 @media (max-width: 640px) {
   #contents-panel { position: absolute; z-index: 2; inset: 0 auto 0 0; width: min(340px, 88%); box-shadow: 0 0 24px rgb(0 0 0 / .35); }
-  #contents-list button { padding: 10px 8px; font-size: 15px; }
+  #contents-list { --row: 41px; --fold: 34px; }
+  #contents-list .name { padding-block: 10px; font-size: 15px; }
   #contents-shade { position: absolute; z-index: 1; inset: 0; background: rgb(0 0 0 / .35); }
 }
 

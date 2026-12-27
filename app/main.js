@@ -672,7 +672,9 @@ function goToPage(n) {
 // ---------- contents: the file's bookmarks, or else its headings ----------
 // Looked up when the panel is first opened, and kept as doc.contents: { items, status }.
 const isNarrow = matchMedia('(max-width: 640px)'); // as in style.css
-let contentsOpen = false, listed = null; // the contents in the panel
+// An item with subheadings has `more`, and `open` while they show.
+const SHORT_LIST = 20;
+let contentsOpen = false, listed = null, rows = []; // the contents in the panel, and their elements
 
 function openContents(open) {
   contentsOpen = open;
@@ -691,18 +693,63 @@ function showContents() {
   $('contents-status').textContent = d.contents.status;
   if (listed === d.contents.items) { markSection(); return; }
   listed = d.contents.items;
-  $('contents-list').replaceChildren(...listed.map((item) => {
-    const row = document.createElement('li'), button = document.createElement('button');
-    button.textContent = item.title;
-    button.style.paddingLeft = `${8 + Math.min(item.level, 6) * 14}px`;
-    button.disabled = item.page === null;
-    if (item.page !== null) button.title = `Page ${item.page + 1}`;
-    button.onclick = (e) => goToSection(item, e.detail > 0);
-    row.append(button);
+  rows = listed.map((item) => {
+    const row = $('contents-row').content.firstElementChild.cloneNode(true), [name, fold] = row.children;
+    const leads = item.page !== null;
+    row.style.setProperty('--level', item.level);
+    row.hidden = !isShown(item);
+    name.textContent = item.title;
+    name.classList.toggle('nowhere', !leads);
+    name.disabled = !leads && !item.more;
+    if (leads) name.title = `Page ${item.page + 1}`;
+    name.onclick = (e) => { if (leads) goToSection(item, e.detail > 0); else foldSection(item); };
+    if (item.more) {
+      fold.hidden = false;
+      fold.ariaLabel = `Subheadings of ${item.title}`;
+      name.ariaExpanded = fold.ariaExpanded = String(item.open);
+      fold.onmousedown = (e) => e.preventDefault(); // the keys stay with the page
+      fold.onclick = () => foldSection(item);
+    }
     return row;
-  }));
+  });
+  $('contents-list').classList.toggle('nested', listed.some((item) => item.more));
+  $('contents-list').replaceChildren(...rows);
   $('contents-list').scrollTop = 0;
   markSection();
+}
+
+// Finds which items belong under which. A long list starts with only its top level showing,
+// or the first level that has more than one item, as the title is often above everything else.
+function nest(items) {
+  const above = [];
+  for (const item of items) {
+    while (above.length && above.at(-1).level >= item.level) above.pop();
+    item.parent = above.at(-1) ?? null;
+    item.more = false;
+    item.open = items.length <= SHORT_LIST;
+    if (item.parent) item.parent.more = true;
+    above.push(item);
+  }
+  for (let at = null; ;) {
+    const inside = items.filter((item) => item.parent === at);
+    if (inside.length !== 1) return items;
+    [at] = inside;
+    at.open = true;
+  }
+}
+
+const isShown = ({ parent }) => !parent || (parent.open && isShown(parent));
+
+// Shows or hides the subheadings of an item.
+function foldSection(item) {
+  const at = listed.indexOf(item), [name, fold] = rows[at].children;
+  item.open = !item.open;
+  name.ariaExpanded = fold.ariaExpanded = String(item.open);
+  for (let i = at + 1; i < listed.length && listed[i].level > item.level; i++) {
+    if (rows[i].contains(document.activeElement)) name.focus();
+    rows[i].hidden = !isShown(listed[i]);
+  }
+  markSection(false);
 }
 
 async function findContents(d) {
@@ -711,7 +758,7 @@ async function findContents(d) {
   try {
     const own = await engine('bookmarks', { id: d.id });
     if (!own) return; // closed
-    c.items = own;
+    c.items = nest(own);
     const useful = own.filter((item) => item.page !== null).length;
     if (useful > 1) { show(''); return; }
     // None, ones that don't lead anywhere, or a single one, such as the file's name.
@@ -722,7 +769,7 @@ async function findContents(d) {
       if (!r.items) show(`Looking for headings… ${Math.floor((r.next / d.count) * 100)}%`);
     }
     if (r.items.length ? r.items.length <= useful : own.length) { show(''); return; }
-    c.items = r.items;
+    c.items = nest(r.items);
     show(!r.items.length ? (r.chars ? 'No bookmarks or headings found.' : "This file has no text to find headings in. It's probably a scan.")
       : r.guessed ? 'These headings were found by how they look, so some may be missing or wrong.' : '');
   } catch (e) { show(`Could not read the contents: ${e.message}`); }
@@ -740,8 +787,8 @@ function goToSection(item, clicked) {
   refresh();
 }
 
-// Highlights the section at the top of the window.
-function markSection() {
+// Highlights the section at the top of the window, or the one it is folded into.
+function markSection(reveal = true) {
   const d = active, c = d?.contents;
   if ($('contents-panel').hidden || !c || listed !== c.items) return;
   const line = d.scroller.scrollTop + d.scroller.clientHeight / 4;
@@ -755,21 +802,29 @@ function markSection() {
       if (top <= line && top >= best) { best = top; current = i; }
     });
   }
-  const buttons = $('contents-list').querySelectorAll('button'), before = $('contents-list').querySelector('[aria-current]');
-  if (before === (buttons[current] ?? null)) return;
+  let shown = c.items[current];
+  for (let up = shown?.parent; up; up = up.parent) if (!up.open) shown = up;
+  const name = rows[c.items.indexOf(shown)]?.firstElementChild ?? null, before = $('contents-list').querySelector('[aria-current]');
+  if (before === name) return;
   before?.removeAttribute('aria-current');
-  buttons[current]?.setAttribute('aria-current', 'true');
-  buttons[current]?.scrollIntoView({ block: 'nearest' });
+  name?.setAttribute('aria-current', 'true');
+  if (reveal) name?.scrollIntoView({ block: 'nearest' });
 }
 
 $('contents').onclick = () => openContents(!contentsOpen);
 $('contents-close').onclick = $('contents-shade').onclick = () => { openContents(false); active?.scroller.focus({ preventScroll: true }); };
 $('contents-list').onkeydown = (e) => {
-  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-  if (!step) return;
+  const at = rows.indexOf(e.target.closest('li')), item = listed[at];
+  if (!item || !/^Arrow/.test(e.key) || e.ctrlKey || e.altKey) return;
   e.preventDefault();
-  const buttons = [...$('contents-list').querySelectorAll('button:enabled')];
-  buttons[buttons.indexOf(e.target) + step]?.focus();
+  if (item.more && e.key === (item.open ? 'ArrowLeft' : 'ArrowRight')) { foldSection(item); return; }
+  if (e.key === 'ArrowLeft') { rows[listed.indexOf(item.parent)]?.firstElementChild.focus(); return; }
+  if (e.key === 'ArrowRight' && !item.more) return;
+  const step = e.key === 'ArrowUp' ? -1 : 1;
+  let to = at + step;
+  while (rows[to] && (rows[to].hidden || rows[to].firstElementChild.disabled)) to += step;
+  if (e.key === 'ArrowRight' && !(listed[to]?.level > item.level)) return; // none of them lead anywhere
+  rows[to]?.firstElementChild.focus();
 };
 isNarrow.addEventListener('change', showContents);
 

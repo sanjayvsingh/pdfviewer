@@ -49,6 +49,7 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
 | `Ctrl+B` | Show or hide the contents |
+| Arrow keys, in the contents | Up and down the list, or show (`→`) and hide (`←`) subheadings |
 | `Ctrl+F` | Find text |
 | `Enter` / `Shift+Enter`, or `F3` / `Shift+F3` | Next / previous match |
 | `Ctrl+E` | Extract pages |
@@ -72,7 +73,7 @@ If a file's author has turned off printing, PDF View asks for the author's passw
 
 ### Contents
 
-Press `Ctrl+B` to list the file's sections, and click one to go there. The section you are reading is highlighted. In a narrow window, the list lies over the page and closes once you pick something.
+Press `Ctrl+B` to list the file's sections, and click one to go there. The arrow beside a section shows or hides its subheadings. A list of more than 20 starts with only the main sections showing. The section you are reading is highlighted. In a narrow window, the list lies over the page and closes once you pick something.
 
 The list comes from the best source the file has:
 
@@ -223,6 +224,6 @@ To undo a bad release, revert the change and release it with a new, higher versi
 
 PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
 
-The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents icon is `toc` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
+The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents icons are `toc` and `chevron_right` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
 
 © Sanjay Singh, 2026
