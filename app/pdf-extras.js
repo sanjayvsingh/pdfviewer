@@ -268,6 +268,18 @@ function objectsOf({ bytes, start, offsets }) {
 
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
+// The numbers of objects that took the place of deleted ones. Those have a second number,
+// which everything that points to them has as well.
+function reused(bytes) {
+  const found = new Set(), isDigit = (c) => c >= 48 && c <= 57;
+  for (let i = bytes.indexOf(111); i !== -1; i = bytes.indexOf(111, i + 1)) {
+    if (bytes[i + 1] !== 98 || bytes[i + 2] !== 106 || !isSpace(bytes[i - 1])) continue; // obj
+    const words = /(\d+)\s+0*([1-9]\d*)\s+$/.exec(chars(bytes.subarray(Math.max(0, i - 24), i)));
+    if (words && isDigit(bytes[i - 2])) found.add(+words[1]);
+  }
+  return found;
+}
+
 // Returns what to add to a signed file so that it's filled in, leaving what was signed as it
 // was. PDFium can do this itself, but other programs can't read all of what it makes.
 // `before` and `after` are the file without and with what was filled in, both written by
@@ -284,6 +296,8 @@ export function addFilled(original, before, after, filled, pages) {
   if (isTable) readTable(reader); else { reader.word(); reader.word(); } // n 0 obj
   const trailer = reader.value(), kept = ['/Root', '/Info', '/ID', '/Encrypt'].filter((key) => trailer.has(key));
   if (trailer.get('/Root').ref !== last.trailer.get('/Root').ref) throw new Error('its parts are numbered differently.');
+  const replaced = reused(original);
+  if ([...objects.keys(), ...kept.map((key) => trailer.get(key).ref)].some((n) => replaced.has(n))) throw new Error('its parts have been replaced before.');
 
   const parts = [toBytes('\n')], places = [];
   let at = original.length + 1;

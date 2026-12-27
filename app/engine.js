@@ -386,10 +386,12 @@ function filledFile(m, d) {
   const copy = write(d.doc, AS_IT_WAS);
   const pages = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
   if (isSigned(m, d)) {
-    const original = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size), blank = openFile(m, original.buffer, d.password);
+    const original = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
+    let blank = null;
     try {
+      blank = openFile(m, original.buffer, d.password);
       return { bytes: join([original, ...addFilled(original, write(blank.doc, PLAIN), write(d.doc, PLAIN), copy, pages)]), breaks: false };
-    } catch { /* damaged: the whole file anew is the best that can be done */ } finally { closeFile(m, blank); }
+    } catch { /* damaged or too large: the whole file anew is the best that can be done */ } finally { if (blank) closeFile(m, blank); }
   }
   let added = null;
   try { added = tidyForm(copy, pages); } catch { /* damaged, but what was filled in is there */ }
@@ -433,6 +435,8 @@ function withForm(m, d, index, use) {
 const fieldText = (m, d, annot) => readRaw(m, (ptr, size) => m.FPDFAnnot_GetFormFieldValue(d.form, annot, ptr, size)).replace(/\r\n?/g, '\n');
 const choicesOf = (m, d, annot) => Array.from({ length: Math.max(0, m.FPDFAnnot_GetOptionCount(d.form, annot)) }, (_, i) => i);
 
+const LOADED_AT_ONCE = 200; // pages, so memory doesn't run out
+
 // The pages that a field is on, as one can be in many places.
 function placesOf(m, d, field) {
   if (!d.places) {
@@ -458,12 +462,29 @@ function eachWidget(m, d, page, use) {
 }
 
 // Loads pages for as long as `use` runs. PDFium only draws a field anew on loaded pages.
-function withForms(m, d, indexes, use, pages = []) {
-  if (!indexes.length) return use(pages);
-  const [index, ...rest] = indexes, next = (page) => withForms(m, d, rest, use, page ? [...pages, page] : pages);
-  let isLoaded = false;
-  const result = withForm(m, d, index, (page) => { isLoaded = true; return next(page); });
-  return isLoaded ? result : next(null);
+function withForms(m, d, indexes, use) {
+  const pages = [];
+  try {
+    for (const i of indexes) {
+      const page = m.FPDF_LoadPage(d.doc, i);
+      if (!page) continue;
+      pages.push(page);
+      showForm(m, d, page);
+    }
+    return use(pages);
+  } finally {
+    for (const page of pages) {
+      m.FORM_OnBeforeClosePage(page, d.form);
+      m.FPDF_ClosePage(page);
+    }
+  }
+}
+
+// Draws a field anew on a page, a little plainer than PDFium does while filling it in.
+function redrawField(m, d, page, field) {
+  eachWidget(m, d, page, (annot, group) => {
+    if (group === field && m.FPDFAnnot_GetFormFieldType(d.form, annot) >= COMBO) m.EPDFAnnot_GenerateFormFieldAP(annot);
+  });
 }
 
 // Leaves a list of choices without one, which PDFium's forms can't do, on all these pages.
@@ -472,7 +493,7 @@ function clearChoice(m, d, annot, field, pages) {
   m.pdfium.stringToUTF16('', empty, 2);
   m.EPDFAnnot_SetFormFieldValue(d.form, annot, empty);
   m.pdfium.wasmExports.free(empty);
-  for (const page of pages) eachWidget(m, d, page, (other, group) => { if (group === field) m.EPDFAnnot_GenerateFormFieldAP(other); });
+  for (const page of pages) redrawField(m, d, page, field);
 }
 
 // Scrolls a list so that the first option picked is in sight, or all of them if they fit, as
@@ -820,8 +841,9 @@ const handlers = {
       return isShared ? n : 0;
     });
     const others = field ? placesOf(m, d, field).filter((i) => i !== index) : [];
-    const result = withForm(m, d, index, (page) => withForms(m, d, others, (pages) => fill(page, pages)));
+    const result = withForm(m, d, index, (page) => withForms(m, d, others.slice(0, LOADED_AT_ONCE), (pages) => fill(page, pages)));
     if (!result) throw new Error('This page could not be loaded.');
+    for (const i of others.slice(LOADED_AT_ONCE)) withForm(m, d, i, (page) => redrawField(m, d, page, field));
     return { result };
   },
 

@@ -245,7 +245,8 @@ async function openShared(at, sent) {
   const keptIn = `shared files ${at}`, items = [];
   try {
     const cache = await caches.open(keptIn), kept = await Promise.all((await cache.keys()).map((key) => cache.match(key)));
-    for (const r of kept) {
+    const order = (r) => +(r.headers.get('X-Order') ?? Infinity);
+    for (const r of kept.sort((a, b) => (order(a) === order(b) ? 0 : order(a) - order(b)))) {
       const name = decodeURIComponent(r.headers.get('X-Name')) || 'Shared.pdf';
       items.push({
         file: new File([await r.arrayBuffer()], name, { type: 'application/pdf' }), page: +r.headers.get('X-Page'), changed: r.headers.has('X-Changed'),
@@ -270,8 +271,10 @@ async function keepOpenFiles(keepIn) {
     name: d.name, page: (d === shown ? visiblePage() : d.place?.page ?? 0) + 1, changed: d.changed, read: async () => (await fileOf(d.id)).buffer,
   }));
   for (const { file, handle, page = 0, changed } of toOpen) files.push({ name: (file ?? handle).name, page, changed, read: async () => file ?? handle.getFile() });
-  for (const [i, { name, page, changed, read }] of files.entries()) {
-    const headers = { 'X-Name': encodeURIComponent(name), 'X-Page': String(page), ...(changed && { 'X-Changed': 'yes' }) };
+  // Storage can run out, so first the ones that aren't on the disk as they are here.
+  const inOrder = [...files.entries()].sort(([, a], [, b]) => !!b.changed - !!a.changed);
+  for (const [i, { name, page, changed, read }] of inOrder) {
+    const headers = { 'X-Name': encodeURIComponent(name), 'X-Page': String(page), 'X-Order': String(i), ...(changed && { 'X-Changed': 'yes' }) };
     try {
       await cache.put(new URL(`open/${i}`, location.href), new Response(await read(), { headers }));
     } catch { /* the new page says how many are missing */ }
@@ -1580,8 +1583,7 @@ function warnAbout(el, typed, { value, cut }) {
   let text = '';
   if (refused) text = `Forms can't hold these characters, so they were left out: ${refused}`;
   else if (isText && value.length < typed.length && typed.startsWith(value)) {
-    text = `This field only takes ${value.length} characters, so the end was left out.`;
-    el.maxLength = value.length;
+    text = value ? "This field doesn't take that much text, so the end was left out." : "This field didn't take that text.";
   } else if (cut && el.tagName === 'SELECT') text = "Not all you picked fits in this list. What doesn't fit won't print either.";
   else if (cut) text = "The text is too long for this field. The part you can't see won't print either.";
   else if (missing && !el.classList.contains('secret')) text = `PDF View can't draw these letters in a form, so they are left blank: ${missing}`;
@@ -1615,6 +1617,7 @@ const nextFields = (d, page, step) => (step > 0 ? d.form?.pages.find((k) => k > 
 
 // Goes to the first or last field from a page on. Returns whether there is one.
 async function goToField(d, page, step) {
+  const from = document.activeElement;
   for (; page !== undefined; page = nextFields(d, page, step)) {
     const items = await engine('fields', { id: d.id, index: page }).catch(() => null);
     if (d !== active) return true;
@@ -1629,7 +1632,12 @@ async function goToField(d, page, step) {
     await loadFields(d, page);
     if (d !== active) return true;
     const el = [...d.mounted.get(page)?.fields?.querySelectorAll(FIELDS) ?? []].at(step > 0 ? 0 : -1);
-    if (el) { el.focus(); return true; }
+    if (!el) continue;
+    if (document.activeElement === from || document.activeElement === document.body) { // not if another was clicked
+      el.focus();
+      if (el.type === 'text') el.select(); // as Tab does
+    }
+    return true;
   }
   return false;
 }
@@ -1660,7 +1668,16 @@ view.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (others.length) others[0].focus();
     else {
-      goToField(d, page, step).then((isFound) => {
+      // What is typed meanwhile is for the next field.
+      let held = '';
+      const hold = (event) => {
+        if (!event.cancelable || event.data == null) return;
+        event.preventDefault();
+        held += event.data;
+      };
+      el.addEventListener('beforeinput', hold);
+      goToField(d, page, step).finally(() => el.removeEventListener('beforeinput', hold)).then((isFound) => {
+        if (held && document.activeElement.place && isTyped(document.activeElement)) document.execCommand('insertText', false, held);
         // After Tab, the next one leaves the form.
         if (!isFound && e.key === 'Enter' && document.activeElement === el) d.scroller.focus({ preventScroll: true });
       });
@@ -1695,7 +1712,13 @@ function setChanged(d, changed) {
 
 // On a phone, Back would leave the app and lose the changes.
 function watchChanges() {
-  watchBack('save', isAndroid && docs.some((d) => d.changed), () => closeDoc(active?.changed ? active : docs.find((d) => d.changed)));
+  watchBack('save', isAndroid && docs.some((d) => d.changed), () => {
+    // What was opened before the first change comes first.
+    if (watchers.find) closeFind();
+    else if (watchers.contents) openContents(false);
+    else { closeDoc(active?.changed ? active : docs.find((d) => d.changed)); return; }
+    watchChanges();
+  });
 }
 
 async function saveDoc(choose = false) {
@@ -2242,7 +2265,8 @@ addEventListener('keydown', (e) => {
     if (e.key === 'F3') {
       e.preventDefault();
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape' && !$('more-menu').matches(':popover-open') && !Object.keys(watchers).length) {
+    } else if (e.key === 'Escape' && !$('more-menu').matches(':popover-open') && !Object.keys(watchers).some((name) => name !== 'save')) {
+      if (active?.selection) e.preventDefault(); // or `watchers.save` would ask about saving
       if (contentsOpen && isNarrow.matches) $('contents-close').click();
       else if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
     }
@@ -2310,14 +2334,17 @@ const CHECK_EVERY = 6 * 60 * 60 * 1000, RETRY_AFTER = 20 * 1000;
 let registration = null, offered = null;
 
 function offerRestart() {
-  notice(updated ? 'PDF View was updated. Restart it to go on.' : 'A new version is ready for the next time you open PDF View. Restarting now closes your files.', { label: 'Restart now', run: restart });
+  notice(updated ? 'PDF View was updated. Restart it to go on.' : 'A new version is ready for the next time you open PDF View. Restarting now closes your files.', { label: 'Restart now', run: () => restart() });
 }
 
-function restart() {
+function restart(isSure = false) {
   storeTyped();
   const doc = docs.find((d) => d.changed);
   if (doc && isAndroid && inWindow) { closeDoc(doc); return; } // elsewhere, the browser asks
-  if (unsaved.size) { openUnsaved.run(); return; }
+  if (unsaved.size && !isSure) {
+    notice(`${[...unsaved].map(({ file }) => file.name).join(', ')}: restarting loses changes that aren't saved.`, { label: 'Restart anyway', run: () => restart(true) });
+    return;
+  }
   if (!registration?.waiting) { location.reload(); return; }
   navigator.serviceWorker.addEventListener('controllerchange', () => location.reload());
   registration.waiting.postMessage('skipWaiting');
@@ -2370,7 +2397,7 @@ async function checkForUpdate() {
   }
 }
 
-const isBusy = () => docs.length > 0 || waitingToOpen > 0 || !!document.querySelector('dialog[open]');
+const isBusy = () => docs.length > 0 || unsaved.size > 0 || waitingToOpen > 0 || !!document.querySelector('dialog[open]');
 
 // The browser only changes versions when nothing uses the old one, and a forgotten tab of
 // the website counts. So the app's own window asks for it when it closes.
