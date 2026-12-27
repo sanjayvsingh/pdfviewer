@@ -453,11 +453,12 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
+  for (const id of ['contents', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
   showCleanBar();
+  showContents();
   if (!doc) { $('page').value = ''; closeFind(); return; }
   layout(doc, doc.place?.shown);
   if (doc.place) {
@@ -560,6 +561,7 @@ function refresh() {
     drawSelection(d, i);
   }
   if (document.activeElement !== $('page')) $('page').value = pageAt(d, top + h / 3) + 1;
+  markSection();
   pump();
 }
 
@@ -666,6 +668,110 @@ function goToPage(n) {
   active.scroller.scrollLeft = active.scroller.scrollLeft;
   refresh();
 }
+
+// ---------- contents: the file's bookmarks, or else its headings ----------
+// Looked up when the panel is first opened, and kept as doc.contents: { items, status }.
+const isNarrow = matchMedia('(max-width: 640px)'); // as in style.css
+let contentsOpen = false, listed = null; // the contents in the panel
+
+function openContents(open) {
+  contentsOpen = open;
+  if (!contentsOpen && $('contents-panel').contains(document.activeElement)) active?.scroller.focus({ preventScroll: true });
+  showContents();
+}
+
+// Fills the panel for the file on show.
+function showContents() {
+  const d = active, open = contentsOpen &&= !!d;
+  $('contents').ariaExpanded = String(open);
+  $('contents-panel').hidden = !open;
+  $('contents-shade').hidden = !open || !isNarrow.matches;
+  if (!open) return;
+  if (!d.contents) findContents(d);
+  $('contents-status').textContent = d.contents.status;
+  if (listed === d.contents.items) { markSection(); return; }
+  listed = d.contents.items;
+  $('contents-list').replaceChildren(...listed.map((item) => {
+    const row = document.createElement('li'), button = document.createElement('button');
+    button.textContent = item.title;
+    button.style.paddingLeft = `${8 + Math.min(item.level, 6) * 14}px`;
+    button.disabled = item.page === null;
+    if (item.page !== null) button.title = `Page ${item.page + 1}`;
+    button.onclick = (e) => goToSection(item, e.detail > 0);
+    row.append(button);
+    return row;
+  }));
+  $('contents-list').scrollTop = 0;
+  markSection();
+}
+
+async function findContents(d) {
+  const c = d.contents = { items: [], status: 'Looking for headings…' };
+  const show = (status) => { c.status = status; if (d === active) showContents(); };
+  try {
+    const own = await engine('bookmarks', { id: d.id });
+    if (!own) return; // closed
+    c.items = own;
+    const useful = own.filter((item) => item.page !== null).length;
+    if (useful > 1) { show(''); return; }
+    // None, ones that don't lead anywhere, or a single one, such as the file's name.
+    let r;
+    for (let from = 0; !r?.items; from = r.next) {
+      r = await engine('headings', { id: d.id, from });
+      if (!r) return;
+      if (!r.items) show(`Looking for headings… ${Math.floor((r.next / d.count) * 100)}%`);
+    }
+    if (r.items.length ? r.items.length <= useful : own.length) { show(''); return; }
+    c.items = r.items;
+    show(!r.items.length ? (r.chars ? 'No bookmarks or headings found.' : "This file has no text to find headings in. It's probably a scan.")
+      : r.guessed ? 'These headings were found by how they look, so some may be missing or wrong.' : '');
+  } catch (e) { show(`Could not read the contents: ${e.message}`); }
+}
+
+const sectionTop = (d, { page, y }) => d.tops[page] + y * pageH(d, page);
+
+function goToSection(item, clicked) {
+  const d = active, s = d.scroller;
+  s.scrollTop = sectionTop(d, item) - GAP;
+  // Near the end, the page can't scroll far enough to tell which section was picked.
+  d.contents.picked = { item, top: s.scrollTop };
+  if (isNarrow.matches) openContents(false);
+  if (clicked || isNarrow.matches) s.focus({ preventScroll: true });
+  refresh();
+}
+
+// Highlights the section at the top of the window.
+function markSection() {
+  const d = active, c = d?.contents;
+  if ($('contents-panel').hidden || !c || listed !== c.items) return;
+  const line = d.scroller.scrollTop + d.scroller.clientHeight / 4;
+  let current = -1, best = -Infinity;
+  if (c.picked && c.picked.top === d.scroller.scrollTop) current = c.items.indexOf(c.picked.item);
+  else {
+    c.picked = null;
+    c.items.forEach((item, i) => {
+      if (item.page === null) return;
+      const top = sectionTop(d, item);
+      if (top <= line && top >= best) { best = top; current = i; }
+    });
+  }
+  const buttons = $('contents-list').querySelectorAll('button'), before = $('contents-list').querySelector('[aria-current]');
+  if (before === (buttons[current] ?? null)) return;
+  before?.removeAttribute('aria-current');
+  buttons[current]?.setAttribute('aria-current', 'true');
+  buttons[current]?.scrollIntoView({ block: 'nearest' });
+}
+
+$('contents').onclick = () => openContents(!contentsOpen);
+$('contents-close').onclick = $('contents-shade').onclick = () => { openContents(false); active?.scroller.focus({ preventScroll: true }); };
+$('contents-list').onkeydown = (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const buttons = [...$('contents-list').querySelectorAll('button:enabled')];
+  buttons[buttons.indexOf(e.target) + step]?.focus();
+};
+isNarrow.addEventListener('change', showContents);
 
 // ---------- finding text ----------
 // pages maps a page index to { spans, rects }; rects are looked up when first needed.
@@ -1361,14 +1467,16 @@ addEventListener('keydown', (e) => {
       e.preventDefault();
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
     } else if (e.key === 'Escape') {
-      if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
+      if (contentsOpen && isNarrow.matches) $('contents-close').click();
+      else if (!$('find-bar').hidden) closeFind(); else if (active) setSelection(active, null);
     }
   }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[efmopw]$/i.test(e.key)) e.preventDefault(); return; }
+  if (document.querySelector('dialog[open]')) { if (/^[befmopw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"]');
   let run = null;
   if (key === 'o') run = () => pickFiles();
+  else if (key === 'b' && active) run = () => $('contents').click();
   else if (key === 'e') run = openExtract;
   else if (key === 'm') run = openMerge;
   else if (key === 'f') run = openFind;

@@ -37,7 +37,8 @@ button:disabled { opacity: .4; }
 #page-count { margin-left: 6px; font-variant-numeric: tabular-nums; }
 #timing { margin-left: auto; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 
-#view { flex: 1; min-height: 0; position: relative; }
+#body { flex: 1; min-height: 0; display: flex; position: relative; }
+#view { flex: 1; min-width: 0; position: relative; }
 #view.drop { outline: 3px solid var(--accent); outline-offset: -3px; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 15px; }
 #empty button { border-color: var(--line); background: var(--bar); }
@@ -67,8 +68,8 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #about-dialog .actions { justify-content: center; }
 #about-dialog a { color: var(--accent); }
 
-.icon-btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
-.icon-btn[aria-pressed="true"]:hover:enabled { background: var(--accent); }
+.icon-btn:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--accent); color: var(--on-accent); }
+.icon-btn:is([aria-pressed="true"], [aria-expanded="true"]):hover:enabled { background: var(--accent); }
 #clean-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
 #clean-bar label { display: inline-flex; align-items: center; gap: 6px; }
 #clean-bar select { font: inherit; padding: 3px 4px; }
@@ -93,6 +94,22 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
 #text-menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--bar); color: var(--text); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
 #text-menu button { display: flex; justify-content: space-between; gap: 28px; width: 100%; padding: 6px 10px; }
 #text-menu kbd { font: inherit; color: var(--muted); }
+
+#contents-panel { flex: none; width: 280px; display: flex; flex-direction: column; background: var(--bar); border-right: 1px solid var(--line); user-select: none; }
+#contents-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 2px 14px; }
+#contents-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+#contents-status { margin: 0; padding: 2px 14px 8px; color: var(--muted); font-size: 12px; }
+#contents-status:empty { display: none; }
+#contents-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 0 6px 8px; list-style: none; }
+#contents-list button { display: block; width: 100%; padding: 5px 8px; text-align: left; line-height: 1.35; overflow-wrap: anywhere; }
+#contents-list button:disabled { opacity: 1; color: var(--muted); }
+#contents-list [aria-current] { background: var(--hover); box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
+/* No room for both, so the contents lie over the page and close once they've been used. */
+@media (max-width: 640px) {
+  #contents-panel { position: absolute; z-index: 2; inset: 0 auto 0 0; width: min(340px, 88%); box-shadow: 0 0 24px rgb(0 0 0 / .35); }
+  #contents-list button { padding: 10px 8px; font-size: 15px; }
+  #contents-shade { position: absolute; z-index: 1; inset: 0; background: rgb(0 0 0 / .35); }
+}
 
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 #extract-controls { margin-top: 12px; }

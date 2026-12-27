@@ -3,12 +3,18 @@ import { init } from './vendor/pdfium/index.browser.js';
 import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
+import { findHeadings, tidyLevels, roundSize } from './headings.js';
 import { LAYERS, attach, restore } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
 const ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
 const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
+const MOST_BOOKMARKS = 20000, DEEPEST = 60; // damaged files can go round in circles
+// In the names of fonts. CMB, SFB and SFSX are what TeX calls its bold ones.
+const BOLD_NAME = /[Bb]old|BOLD|Black|Heavy|Demi(?![a-z])|[-,.]Bd|^(?:CMB|CMSSB|SFB|SFSX)/;
+const TAG_TIME = 10000; // ms; reading the tags of every page of a very long file could take minutes
+const GO_TO = 1, MEDIA_BOX = 0, CROP_BOX = 1, FORCE_BOLD = 1 << 18; // action type, page box, font flag
 const PRINT_DPI = 600, PHOTO_DPI = 200;
 const MAX_CLEAN_PIXELS = 60e6; // posters are cleaned at a lower resolution
 const PRINTER_MARGIN = 12.25; // points (4.3 mm): most lasers can't print closer to the edge than this
@@ -76,6 +82,153 @@ function openFile(m, buffer, typed = null) {
   if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
 
   return { ptr, size: buffer.byteLength, password, doc, form, formInfo, text: [] };
+}
+
+function readText(m, get) {
+  const heap = m.pdfium.wasmExports, size = get(0, 0);
+  if (size <= 2 || size > 20000) return '';
+  const ptr = heap.malloc(size);
+  get(ptr, size);
+  const text = m.pdfium.UTF16ToString(ptr);
+  heap.free(ptr);
+  return text.replace(/[\s\0-\x1f]+/g, ' ').trim();
+}
+
+// How far down a page a bookmark points, as a fraction of its height as seen.
+function placeOnPage(m, doc, page, dest, mem) {
+  const f = (i) => m.pdfium.getValue(mem + i * 4, 'float'), has = (i) => m.pdfium.getValue(mem + i * 4, 'i32') !== 0;
+  const turned = m.EPDF_GetPageRotationByIndex(doc, page);
+  let x = null, y = null;
+  if (m.FPDFDest_GetLocationInPage(dest, mem, mem + 4, mem + 8, mem + 12, mem + 16, mem + 20)) {
+    if (has(0)) x = f(3);
+    if (has(1)) y = f(4);
+  } else {
+    // Other ways to point: 3 and 7 give the top, 4 and 8 the left, 5 a rectangle.
+    const view = m.FPDFDest_GetView(dest, mem, mem + 4), count = m.pdfium.getValue(mem, 'i32');
+    if ((view === 3 || view === 7) && count > 0) y = f(1);
+    if ((view === 4 || view === 8) && count > 0) x = f(1);
+    if (view === 5 && count > 3) { x = f(turned === 3 ? 3 : 1); y = f(turned === 2 ? 2 : 4); }
+  }
+  const boxes = [MEDIA_BOX, CROP_BOX].map((box) => (m.EPDF_GetPageBoxByIndex(doc, page, box, mem) ? [f(0), f(1), f(2), f(3)] : null)).filter(Boolean);
+  if (!boxes.length) return 0;
+  // What shows is where the two overlap.
+  const edge = (i, pick) => pick(...boxes.map((b) => b[i]));
+  const left = edge(0, Math.max), top = edge(1, Math.min), right = edge(2, Math.min), bottom = edge(3, Math.max);
+  const at = [
+    y !== null && (top - y) / (top - bottom), x !== null && (x - left) / (right - left),
+    y !== null && (y - bottom) / (top - bottom), x !== null && (right - x) / (right - left),
+  ][turned];
+  // The bottom edge would show the next page. It usually comes from a place of 0, 0.
+  return at > 0 && at < 0.97 ? at : 0;
+}
+
+// The levels of the parts of a page that are tagged as headings, by their number. Parts of
+// one heading share an object.
+function headingTags(m, page) {
+  const tree = m.FPDF_StructTree_GetForPage(page), tags = new Map(), others = [];
+  if (!tree) return tags;
+  const visit = (part, inside, deep) => {
+    if (!part || deep > DEEPEST) return;
+    const type = readText(m, (ptr, size) => m.FPDF_StructElement_GetType(part, ptr, size));
+    const level = type === 'Title' ? 0 : type === 'H' ? 1 : +(/^H([1-9])$/.exec(type)?.[1] ?? NaN);
+    const heading = Number.isNaN(level) ? inside : { level };
+    for (let i = 0, n = m.FPDF_StructElement_CountChildren(part); i < n; i++) {
+      const content = m.FPDF_StructElement_GetChildMarkedContentID(part, i); // only if it's on this page
+      if (content < 0) visit(m.FPDF_StructElement_GetChildAtIndex(part, i), heading, deep + 1);
+      else if (heading) tags.set(content, heading);
+      else others.push(content);
+    }
+  };
+  for (let i = 0, n = m.FPDF_StructTree_CountChildren(tree); i < n; i++) visit(m.FPDF_StructTree_GetChildAtIndex(tree, i), null, 0);
+  m.FPDF_StructTree_Close(tree);
+  // Reusable parts of a page have numbers of their own, so one can stand for two things.
+  for (const content of others) tags.delete(content);
+  return tags;
+}
+
+// Adds a page's tagged headings and its lines of text, for headings.js, to `found`.
+function readLines(m, page, text, index, found) {
+  const heap = m.pdfium.wasmExports, mem = heap.malloc(32), codes = readCodes(m, text);
+  const started = performance.now(), tags = found.tagged ? headingTags(m, page) : new Map();
+  found.tagTime += performance.now() - started;
+  if (found.tagTime > TAG_TIME) found.tagged = null;
+  const f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  const width = m.FPDF_GetPageWidthF(page), height = m.FPDF_GetPageHeightF(page), SCALE = 20000;
+  const seen = (x, y) => {
+    m.FPDF_PageToDevice(page, 0, 0, SCALE, SCALE, 0, x, y, mem, mem + 4);
+    return [m.pdfium.getValue(mem, 'i32'), m.pdfium.getValue(mem + 4, 'i32')];
+  };
+  // Where a character is, as fractions of the page: [left, top, right]
+  const boxOf = (i) => {
+    if (!m.FPDFText_GetLooseCharBox(text, i, mem)) return [0, 0, 0];
+    const box = [f(0), f(1), f(2), f(3)], a = seen(box[0], box[1]), b = seen(box[2], box[3]);
+    return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0])].map((v) => Math.min(1, Math.max(0, v / SCALE)));
+  };
+  // A word split over two lines is put together again, unless it looks like "Long-Term".
+  const words = (from, to) => toText(codes, from, to).replace(/-\r\n(?=\p{Ll})/gu, '').replace(/-\r\n/g, '-').replace(/\s+/g, ' ').trim();
+  const [ox, oy] = seen(0, 0), [ax, ay] = seen(1000, 0), [bx, by] = seen(0, 1000);
+  // Reusable parts of a page number their contents separately, so their tags don't count.
+  const own = new Set();
+  if (tags.size) for (let i = 0, n = m.FPDFPage_CountObjects(page); i < n; i++) own.add(m.FPDFPage_GetObject(page, i));
+  const looks = new Map(); // by text object: { bold, tag }
+  const lookAt = (i) => {
+    const obj = m.FPDFText_GetTextObject(text, i);
+    if (!looks.has(obj)) {
+      const font = obj && m.FPDFTextObj_GetFont(obj);
+      let bold = false;
+      if (font) {
+        const size = m.FPDFFont_GetBaseFontName(font, 0, 0), ptr = heap.malloc(size + 1);
+        m.FPDFFont_GetBaseFontName(font, ptr, size);
+        const name = m.pdfium.UTF8ToString(ptr);
+        heap.free(ptr);
+        bold = BOLD_NAME.test(name.replace(/^[A-Z]{6}\+/, '')) || (m.FPDFFont_GetFlags(font) & FORCE_BOLD) !== 0 || m.FPDFFont_GetWeight(font) >= 600;
+      }
+      looks.set(obj, { bold, tag: own.has(obj) ? tags.get(m.FPDFPageObj_GetMarkedContentID(obj)) : undefined });
+    }
+    return looks.get(obj);
+  };
+
+  if (tags.size && found.tagged) {
+    const headings = new Map(); // by tag: { page, level, y, spans }
+    let last = null;
+    for (let i = 0; i < codes.length; i++) {
+      if (codes[i] <= 32) continue;
+      const { tag } = lookAt(i);
+      if (tag && tag === last) headings.get(tag).spans.at(-1)[1] = i + 1;
+      else if (tag && headings.has(tag)) headings.get(tag).spans.push([i, i + 1]);
+      else if (tag) headings.set(tag, { page: index, level: tag.level, y: boxOf(i)[1], spans: [[i, i + 1]] });
+      last = tag;
+    }
+    // In the order of the tags, which can differ from the order things are drawn in.
+    for (const tag of new Set(tags.values())) {
+      if (!headings.has(tag)) continue;
+      const { spans, ...h } = headings.get(tag);
+      found.tagged.push({ ...h, title: spans.map((s) => words(...s)).join(' ') });
+    }
+  }
+
+  for (let from = 0, to; from < codes.length; from = to + 1) {
+    for (to = from; to < codes.length && codes[to] !== 10 && codes[to] !== 13;) to++;
+    const ink = [];
+    for (let i = from; i < to; i++) if (codes[i] > 32) ink.push(i);
+    if (!ink.length) continue;
+    found.chars += ink.length;
+    // A few characters stand for the line, and all of them have to be bold.
+    const samples = ink.length < 7 ? ink : [0, 0.2, 0.4, 0.6, 0.8, 1].map((at) => ink[Math.round(at * (ink.length - 1))]);
+    if (!m.FPDFText_GetMatrix(text, samples[0], mem)) continue;
+    const [a, b, c, d] = [f(0), f(1), f(2), f(3)];
+    const across = (ax - ox) * a + (bx - ox) * b, down = (ay - oy) * a + (by - oy) * b;
+    if (across <= 0 || Math.abs(down) > across * 0.05) continue; // only text that reads across the page
+    const sizes = samples.map((i) => m.FPDFText_GetFontSize(text, i)).sort((p, q) => p - q);
+    const size = roundSize(sizes[sizes.length >> 1] * Math.hypot(c, d)), bold = samples.every((i) => lookAt(i).bold);
+    const usage = found.usage.get(size) ?? [0, 0];
+    found.usage.set(size, [usage[0] + ink.length, usage[1] + (bold ? ink.length : 0)]);
+    const first = boxOf(ink[0]), last = boxOf(ink.at(-1)), y = first[1];
+    const left = Math.min(first[0], last[0]), right = Math.max(first[2], last[2]); // some languages run the other way
+    // Long lines are kept without their text: they only show what is beside the others.
+    found.lines.push({ page: index, y, end: last[1], left: left * width, right: right * width, height, size, bold, text: ink.length < 250 ? words(from, to) : '' });
+  }
+  heap.free(mem);
 }
 
 function closeFile(m, d) {
@@ -436,6 +589,54 @@ const handlers = {
       chunks.splice(0, chunks.length, all, ...(added ? [added] : []));
     }
     return { result: new Blob(chunks, { type: 'application/pdf' }) };
+  },
+
+  // The file's own bookmarks, as [{ title, level, page, y }]. page is null for ones that
+  // don't lead to a page.
+  bookmarks(m, { id }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const { doc } = d, mem = m.pdfium.wasmExports.malloc(32), count = m.FPDF_GetPageCount(doc);
+    const items = [], seen = new Set();
+    const visit = (parent, level) => {
+      for (let mark = m.FPDFBookmark_GetFirstChild(doc, parent); mark; mark = m.FPDFBookmark_GetNextSibling(doc, mark)) {
+        if (seen.has(mark) || items.length >= MOST_BOOKMARKS) return;
+        seen.add(mark);
+        // An action can also lead to another file.
+        const action = m.FPDFBookmark_GetAction(mark);
+        const dest = !action ? m.FPDFBookmark_GetDest(doc, mark) : m.FPDFAction_GetType(action) === GO_TO ? m.FPDFAction_GetDest(doc, action) : 0;
+        const page = dest ? m.FPDFDest_GetDestPageIndex(doc, dest) : -1, leads = page >= 0 && page < count;
+        items.push({
+          title: readText(m, (ptr, size) => m.FPDFBookmark_GetTitle(mark, ptr, size)) || (leads ? `Page ${page + 1}` : '(No name)'),
+          level, page: leads ? page : null, y: leads ? placeOnPage(m, doc, page, dest, mem) : 0,
+        });
+        if (level < DEEPEST) visit(mark, level + 1);
+      }
+    };
+    visit(0, 0);
+    m.pdfium.wasmExports.free(mem);
+    return { result: items };
+  },
+
+  // Looks for headings in the pages from `from` on, but stops after a moment, like search;
+  // the caller continues at `next`. After the last page, `items` is what bookmarks gives,
+  // `guessed` tells whether they were worked out, and `chars` is 0 if there is no text.
+  headings(m, { id, from }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    if (from === 0) d.found = { tagged: [], tagTime: 0, lines: [], usage: new Map(), chars: 0 };
+    const count = m.FPDF_GetPageCount(d.doc), { found } = d;
+    let next = from;
+    for (const stop = performance.now() + 30; next < count && performance.now() < stop; next++) {
+      withText(m, d, next, (page, text) => readLines(m, page, text, next, found));
+    }
+    if (next < count) return { result: { next } };
+    d.found = null;
+    const tagged = tidyLevels((found.tagged ?? []).filter((t) => /[\p{L}\p{N}]/u.test(t.title)));
+    const guessed = findHeadings(found.lines, found.usage, count);
+    // Some files only tag a few of their headings.
+    const useTags = tagged.length > 0 && (!guessed.length || (tagged.length > 1 && tagged.length * 5 >= guessed.length));
+    return { result: { next, items: useTags ? tagged : guessed, guessed: !useTags, chars: found.chars } };
   },
 
   // Searches pages from `from` up to `to`, but stops after a moment so pages can be

@@ -16,8 +16,10 @@
 <div id="tabs" role="tablist" aria-label="Open files" hidden></div>
 <!-- Icons: Font Awesome Free 7.3.1 "folder-open" (regular), "print", "magnifying-glass-minus", "magnifying-glass-plus",
      "arrows-left-right-to-line", "expand", "eraser", "file-export", "layer-group", "grip-vertical", "magnifying-glass",
-     "chevron-up", "chevron-down", "xmark" and "circle-info" (solid), CC BY 4.0, https://fontawesome.com/license/free -->
+     "chevron-up", "chevron-down", "xmark" and "circle-info" (solid), CC BY 4.0, https://fontawesome.com/license/free
+     and Material Icons "toc", Apache 2.0, https://github.com/google/material-design-icons -->
 <div id="toolbar">
+  <button id="contents" class="icon-btn" title="Contents (Ctrl+B)" aria-label="Contents" aria-expanded="false" aria-controls="contents-panel" disabled><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M3 9h14V7H3v2zm0 4h14v-2H3v2zm0 4h14v-2H3v2zm16 0h2v-2h-2v2zm0-10v2h2V7h-2zm0 6h2v-2h-2v2z"/></svg></button>
   <button id="open" class="icon-btn" title="Open files (Ctrl+O)" aria-label="Open files"><svg viewBox="0 0 576 512" width="18" height="16" fill="currentColor" aria-hidden="true"><path d="M97.5 400l50-160 379.4 0-50 160-379.4 0zm190.7 48L477 448c21 0 39.6-13.6 45.8-33.7l50-160c9.7-30.9-13.4-62.3-45.8-62.3l-379.4 0c-21 0-39.6 13.6-45.8 33.7L80.2 294.4 80.2 96c0-8.8 7.2-16 16-16l138.7 0c3.5 0 6.8 1.1 9.6 3.2L282.9 112c13.8 10.4 30.7 16 48 16l117.3 0c8.8 0 16 7.2 16 16l48 0c0-35.3-28.7-64-64-64L330.9 80c-6.9 0-13.7-2.2-19.2-6.4L273.3 44.8C262.2 36.5 248.8 32 234.9 32L96.2 32c-35.3 0-64 28.7-64 64l0 288c0 35.3 28.7 64 64 64l192 0z"/></svg></button>
   <button id="print" class="icon-btn" title="Print (Ctrl+P)" aria-label="Print" disabled><svg viewBox="0 0 512 512" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M64 64C64 28.7 92.7 0 128 0L341.5 0c17 0 33.3 6.7 45.3 18.7l42.5 42.5c12 12 18.7 28.3 18.7 45.3l0 37.5-384 0 0-80zM0 256c0-35.3 28.7-64 64-64l384 0c35.3 0 64 28.7 64 64l0 96c0 17.7-14.3 32-32 32l-32 0 0 64c0 35.3-28.7 64-64 64l-256 0c-35.3 0-64-28.7-64-64l0-64-32 0c-17.7 0-32-14.3-32-32l0-96zM128 416l0 32 256 0 0-96-256 0 0 64zM456 272a24 24 0 1 0 -48 0 24 24 0 1 0 48 0z"/></svg></button>
   <span class="gap"></span>
@@ -54,6 +56,13 @@
   <span id="clean-progress" role="status"></span>
   <button id="clean-cancel" hidden>Cancel</button>
 </div>
+<div id="body">
+<div id="contents-shade" hidden></div>
+<nav id="contents-panel" aria-labelledby="contents-title" hidden>
+  <div id="contents-head"><h2 id="contents-title">Contents</h2><button id="contents-close" class="icon-btn" title="Close" aria-label="Close contents"><svg viewBox="0 0 384 512" width="11" height="14" fill="currentColor" aria-hidden="true"><path d="M55.1 73.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3L147.2 256 9.9 393.4c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L192.5 301.3 329.9 438.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L237.8 256 375.1 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L192.5 210.7 55.1 73.4z"/></svg></button></div>
+  <p id="contents-status" role="status"></p>
+  <ul id="contents-list"></ul>
+</nav>
 <main id="view">
   <div id="empty">
     <p>Drop PDFs here, or <button id="open-empty">choose files</button></p>
@@ -61,6 +70,7 @@
     <div id="get-app" hidden><button id="install" class="primary" hidden>Install PDF View</button><p id="get-app-text"></p></div>
   </div>
 </main>
+</div>
 <div id="text-menu" popover role="menu">
   <button id="menu-copy" role="menuitem">Copy <kbd>Ctrl+C</kbd></button>
   <button id="menu-all" role="menuitem">Select all <kbd>Ctrl+A</kbd></button>

@@ -13,6 +13,7 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Open several files as tabs | Working |
 | Zoom, fit width, fit page, go to page | Working |
 | Remove page backgrounds for laser printing | Working |
+| Contents panel, from bookmarks or headings | Working |
 | Text search | Working |
 | Select and copy text | Working |
 | Print, at actual size or fitted to the page | Working |
@@ -21,7 +22,6 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Password-protected files | Working |
 | Fill in forms | Planned |
 | Phone layout | Planned |
-| Bookmarks and headings | Planned |
 
 Editing, annotations, signatures and OCR are deliberately left out.
 
@@ -48,6 +48,7 @@ Files open with the whole page fitted to the window. Open them by double-clickin
 |---|---|
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
+| `Ctrl+B` | Show or hide the contents |
 | `Ctrl+F` | Find text |
 | `Enter` / `Shift+Enter`, or `F3` / `Shift+F3` | Next / previous match |
 | `Ctrl+E` | Extract pages |
@@ -68,6 +69,18 @@ PDF View asks for the password when you open a protected file. It tries a passwo
 New files made from a protected one, by extracting, merging or saving a clean copy, open without a password, and don't keep its author's restrictions. The original stays protected.
 
 If a file's author has turned off printing, PDF View asks for the author's password before printing it.
+
+### Contents
+
+Press `Ctrl+B` to list the file's sections, and click one to go there. The section you are reading is highlighted. In a narrow window, the list lies over the page and closes once you pick something.
+
+The list comes from the best source the file has:
+
+1. Its own bookmarks.
+2. Headings marked as such in the file. Word, Google Docs and Chrome can do this when they save a PDF.
+3. Text that looks like a heading, because it is larger, bolder or numbered. The panel says when it does this, because some headings may be missing or wrong.
+
+PDF View only looks for headings when you open the panel. A scan needs a text layer.
 
 ### Find text
 
@@ -160,6 +173,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/main.js` | Tabs, passwords, scrolling, zoom, selecting, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
+| `app/headings.js` | Works out headings from how text looks |
 | `app/find-text.js` | Text matching for search |
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
@@ -209,6 +223,6 @@ To undo a bad release, revert the change and release it with a new, higher versi
 
 PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
 
-The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`.
+The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents icon is `toc` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
 
 © Sanjay Singh, 2026
