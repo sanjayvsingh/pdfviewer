@@ -1,0 +1,186 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<</Type/Catalog/Pages 2 0 R/Outlines 60 0 R/Names<</Dests<</Names[(five)[14 0 R/XYZ 0 700 null]]>>>>>>
+endobj
+2 0 obj
+<</Type/Pages/Count 7/Kids[3 0 R 4 0 R 16 0 R]/MediaBox[0 0 400 600]/Resources<</Font<</F1 5 0 R>>>>>>
+endobj
+3 0 obj
+<</Type/Pages/Parent 2 0 R/Count 3/Kids[10 0 R 11 0 R 12 0 R]>>
+endobj
+4 0 obj
+<</Type/Pages/Parent 2 0 R/Count 3/Kids[13 0 R 14 0 R 15 0 R]/MediaBox[0 0 500 300]/Rotate 90/CropBox[10 10 490 290]/Resources<</Font<</F1 6 0 R>>>>>>
+endobj
+5 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>
+endobj
+6 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Courier-Bold/Encoding/WinAnsiEncoding>>
+endobj
+10 0 obj
+<</Type/Page/Parent 3 0 R/Contents 30 0 R/Annots[50 0 R 51 0 R 52 0 R 53 0 R 54 0 R 55 0 R 56 0 R 57 0 R]>>
+endobj
+11 0 obj
+<</Type/Page/Parent 3 0 R/Contents 31 0 R/Annots[]>>
+endobj
+12 0 obj
+<</Type/Page/Parent 3 0 R/Contents 32 0 R/Annots[]>>
+endobj
+13 0 obj
+<</Type/Page/Parent 4 0 R/Contents 33 0 R/Annots[58 0 R]>>
+endobj
+14 0 obj
+<</Type/Page/Parent 4 0 R/Contents 34 0 R/Annots[]>>
+endobj
+15 0 obj
+<</Type/Page/Parent 4 0 R/Contents 35 0 R/Annots[]>>
+endobj
+16 0 obj
+<</Type/Page/Parent 2 0 R/Contents 36 0 R/Annots[]/Rotate 180>>
+endobj
+30 0 obj
+<</Length 81>>stream
+BT /F1 14 Tf 50 450 Td (SECRET1 See https://plain.example.net/doc for more) Tj ET
+endstream
+endobj
+31 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET2 page) Tj ET 0.1 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+32 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET3 page) Tj ET 0.3 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+33 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET4 page) Tj ET 0.4 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+34 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET5 page) Tj ET 0.6 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+35 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET6 page) Tj ET 0.7 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+36 0 obj
+<</Length 71>>stream
+BT /F1 20 Tf 50 200 Td (SECRET7 page) Tj ET 0.9 0 0 rg 20 20 60 60 re f
+endstream
+endobj
+50 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 400 200 420]/Dest[14 0 R/XYZ 0 200 null]>>
+endobj
+51 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 370 200 390]/A<</S/URI/URI(https://example.com/a?b=1)>>>>
+endobj
+52 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 340 200 360]/Dest(five)>>
+endobj
+53 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 310 200 330]/A<</S/GoTo/D[11 0 R/Fit]>>>>
+endobj
+54 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 280 200 300]/A<</S/URI/URI(javascript:alert\(1\))>>>>
+endobj
+55 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 250 200 270]/A<</S/Launch/F(calc.exe)>>>>
+endobj
+56 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 220 200 240]/A<</S/URI/URI(mailto:a@example.com)>>>>
+endobj
+57 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[50 190 200 210]/A<</S/URI/URI(www.example.org/x)>>>>
+endobj
+58 0 obj
+<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[100 100 200 120]/Dest[10 0 R/XYZ 0 600 null]>>
+endobj
+60 0 obj
+<</Type/Outlines/First 61 0 R/Last 63 0 R/Count 3>>
+endobj
+61 0 obj
+<</Title(Mark to 2)/Parent 60 0 R/Dest[11 0 R/XYZ 0 100 null]/Next 62 0 R>>
+endobj
+62 0 obj
+<</Title(Mark to 4)/Parent 60 0 R/Dest[13 0 R/XYZ 0 100 null]/Next 63 0 R/Prev 61 0 R>>
+endobj
+63 0 obj
+<</Title(Mark to 7)/Parent 60 0 R/Dest[16 0 R/XYZ 0 100 null]/Prev 62 0 R>>
+endobj
+xref
+0 64
+0000000000 65535 f 
+0000000015 00000 n 
+0000000133 00000 n 
+0000000251 00000 n 
+0000000330 00000 n 
+0000000496 00000 n 
+0000000584 00000 n 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000675 00000 n 
+0000000799 00000 n 
+0000000868 00000 n 
+0000000937 00000 n 
+0000001012 00000 n 
+0000001081 00000 n 
+0000001150 00000 n 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000001230 00000 n 
+0000001359 00000 n 
+0000001478 00000 n 
+0000001597 00000 n 
+0000001716 00000 n 
+0000001835 00000 n 
+0000001954 00000 n 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000000000 00000 f 
+0000002073 00000 n 
+0000002181 00000 n 
+0000002304 00000 n 
+0000002395 00000 n 
+0000002502 00000 n 
+0000002621 00000 n 
+0000002728 00000 n 
+0000002846 00000 n 
+0000002961 00000 n 
+0000000000 00000 f 
+0000003070 00000 n 
+0000003138 00000 n 
+0000003230 00000 n 
+0000003334 00000 n 
+trailer
+<</Size 64/Root 1 0 R>>
+startxref
+3426
+%%EOF

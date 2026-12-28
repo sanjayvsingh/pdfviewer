@@ -5,17 +5,17 @@ import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
 import { findHeadings, tidyLevels, roundSize } from './headings.js';
 import { PAD, LINE, fontOf, trace, shapePaths, readStamp, writeStamp } from './stamps.js';
-import { LAYERS, attach, restore, tidyForm, addFilled } from './pdf-extras.js';
+import { LAYERS, attach, restore, tidyForm, addFilled, arrangePages } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
-const ANNOT_STAMP = 13, ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
+const ANNOT_LINK = 2, ANNOT_STAMP = 13, ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
 const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
 const MOST_BOOKMARKS = 20000, DEEPEST = 60; // damaged files can go round in circles
 // In the names of fonts. CMB, SFB and SFSX are what TeX calls its bold ones.
 const BOLD_NAME = /[Bb]old|BOLD|Black|Heavy|Demi(?![a-z])|[-,.]Bd|^(?:CMB|CMSSB|SFB|SFSX)/;
 const TAG_TIME = 10000; // ms; reading the tags of every page of a very long file could take minutes
-const GO_TO = 1, MEDIA_BOX = 0, CROP_BOX = 1, FORCE_BOLD = 1 << 18; // action type, page box, font flag
+const GO_TO = 1, WEB = 3, MEDIA_BOX = 0, CROP_BOX = 1, FORCE_BOLD = 1 << 18; // action types, page boxes, font flag
 const PRINT_DPI = 600, PHOTO_DPI = 200;
 const MAX_CLEAN_PIXELS = 60e6; // posters are cleaned at a lower resolution
 const PRINTER_MARGIN = 12.25; // points (4.3 mm): most lasers can't print closer to the edge than this
@@ -28,7 +28,7 @@ const ERRORS = {
 };
 
 const NEEDS_PASSWORD = 4;
-const MAY_PRINT = 4, MAY_COMMENT = 1 << 5, MAY_FILL = 1 << 8; // permission flags
+const MAY_PRINT = 4, MAY_CHANGE = 1 << 3, MAY_ARRANGE = 1 << 10, MAY_COMMENT = 1 << 5, MAY_FILL = 1 << 8; // permission flags
 
 // Form fields: their types, some of their flags, and the event that works out their value.
 const TICK_BOX = 2, RADIO = 3, COMBO = 4, LIST = 5, TEXT_FIELD = 6;
@@ -36,7 +36,19 @@ const READ_ONLY = 1, MULTILINE = 1 << 12, HIDDEN = 2 | 32;
 const PRINTED = 4, STAMP_KEY = 'PDFView'; // a stamp's flag, and what it's known by
 const ON_CALCULATE = 15, SPACE = 32;
 
+// The file itself keeps its pages in place until it is saved. If the window has put them in
+// another order, d.order has the place in the file of every page that is left. Everything here
+// goes by the place in the file, and only what comes from the window or goes to it by the order.
 const docs = new Map();
+const countOf = (m, d) => d.order?.length ?? m.FPDF_GetPageCount(d.doc);
+const inFile = (d, index) => (d.order ? d.order[index] ?? -1 : index);
+const inWindow = (d, place) => (d.order ? d.order.indexOf(place) : place); // -1 if it was deleted
+// The same for where something leads. A file can use one page several times, and PDFium only
+// gives the first place.
+const leadsTo = (d, place) => {
+  const at = place < 0 ? -1 : inWindow(d, place), object = d.objects?.[place];
+  return at < 0 && object ? d.order.findIndex((i) => d.objects[i] === object) : at;
+};
 let built = null; // the new PDF, in a worker that makes one
 const ready = init({
   locateFile: () => new URL('./vendor/pdfium/pdfium.wasm', import.meta.url).href,
@@ -385,19 +397,26 @@ function filledFile(m, d) {
     writeFile(m, doc, (c) => chunks.push(c.slice()), how);
     return join(chunks);
   };
-  // What was added and deleted again is still in the document, though nothing shows it. It's
-  // gone once PDFium has opened the new file and written that.
+  const all = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
+  const pages = d.order ? d.order.map((i) => all[i]) : all;
+  // What was added and deleted again is still in the document, though nothing shows it, and so
+  // are deleted pages. It's gone once PDFium has opened the new file and written that.
   const writeTidy = (how) => {
-    const bytes = write(d.doc, how);
-    if (!d.leftovers) return bytes;
-    let again = null;
+    let bytes = write(d.doc, how);
+    if (d.order) bytes = join([bytes, arrangePages(bytes, all, pages, () => write(d.doc, PLAIN))]);
+    else if (!d.leftovers) return bytes;
+    let again = null, isRight = true;
     try {
       again = openFile(m, bytes.buffer, how === PLAIN ? null : d.password);
-      return write(again.doc, how);
-    } catch { return bytes; /* no room for two: saving matters more */ } finally { if (again) closeFile(m, again); }
+      isRight = m.FPDF_GetPageCount(again.doc) === pages.length;
+      if (isRight) return write(again.doc, how);
+    } catch (e) {
+      if (all.some((n) => !pages.includes(n))) throw e; // deleted pages mustn't be left in it
+    } finally { if (again) closeFile(m, again); }
+    if (!isRight) throw new Error('its pages could not be put in order.');
+    return bytes; // no room for two: saving matters more
   };
   const copy = writeTidy(AS_IT_WAS);
-  const pages = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
   if (isSigned(m, d)) {
     const original = m.pdfium.HEAPU8.slice(d.ptr, d.ptr + d.size);
     let blank = null;
@@ -563,14 +582,16 @@ function withUtf16(m, text, use) {
   try { return use(ptr); } finally { m.pdfium.wasmExports.free(ptr); }
 }
 
-// Calls use(annot, about, i) for everything on a page that PDF View added.
-function eachStamp(m, page, use) {
+// Calls use(annot, about, i) for everything on a page that PDF View added. Once the page is
+// turned, that lies on its side, and the window can't show it like that. So then it counts as
+// a part of the page, until the page is turned back.
+function eachStamp(m, page, use, isTurned = (about) => about.turn !== undefined && about.turn !== m.FPDFPage_GetRotation(page)) {
   for (let i = m.FPDFPage_GetAnnotCount(page) - 1; i >= 0; i--) {
     const annot = m.FPDFPage_GetAnnot(page, i);
     if (!annot) continue;
     const isOurs = m.FPDFAnnot_GetSubtype(annot) === ANNOT_STAMP && m.FPDFAnnot_HasKey(annot, STAMP_KEY);
     const about = isOurs && readStamp(readRaw(m, (ptr, size) => m.FPDFAnnot_GetStringValue(annot, STAMP_KEY, ptr, size)));
-    if (about) use(annot, about, i);
+    if (about && !isTurned(about)) use(annot, about, i);
     m.FPDFPage_CloseAnnot(annot);
   }
 }
@@ -578,7 +599,7 @@ function eachStamp(m, page, use) {
 // Moves a stamp that stays as it is otherwise, and returns whether it could. A new one takes
 // more memory each time, because PDFium keeps the pictures of the old ones.
 function moveStamp(m, page, annot, about, stamp) {
-  if (writeStamp(about) !== writeStamp(readStamp(writeStamp(stamp)))) return false;
+  if (writeStamp({ ...about, turn: 0 }) !== writeStamp({ ...readStamp(writeStamp(stamp)), turn: 0 })) return false;
   const mem = m.pdfium.wasmExports.malloc(16), { at, turn: [a, b, c, e] } = placer(m, page);
   try {
     if (!m.FPDFAnnot_GetRect(annot, mem)) return false;
@@ -657,7 +678,7 @@ function addStamp(m, d, page, stamp) {
     [Math.min(x1, x2), Math.max(y1, y2), Math.max(x1, x2), Math.min(y1, y2)].forEach((v, i) => m.pdfium.setValue(mem + i * 4, v, 'float'));
     m.FPDFAnnot_SetRect(annot, mem);
     m.FPDFAnnot_SetFlags(annot, PRINTED);
-    for (const [key, value] of [['NM', name], [STAMP_KEY, writeStamp(stamp)], ['Contents', isText ? stamp.text : '']]) {
+    for (const [key, value] of [['NM', name], [STAMP_KEY, writeStamp({ ...stamp, turn: m.FPDFPage_GetRotation(page) })], ['Contents', isText ? stamp.text : '']]) {
       withUtf16(m, value, (ptr) => m.FPDFAnnot_SetStringValue(annot, key, ptr));
     }
     for (const object of objects) if (!m.FPDFAnnot_AppendObject(annot, object)) throw new Error('This could not be added to the page.');
@@ -735,7 +756,7 @@ function hideText(m, page, W, H) {
 
 function cleanPage(m, d, index, W, H, dpi, { mode, strength }) {
   const page = m.FPDF_LoadPage(d.doc, index);
-  if (!page) throw new Error(`Page ${index + 1} is damaged and can't be cleaned.`);
+  if (!page) throw new Error(`Page ${inWindow(d, index) + 1} is damaged and can't be cleaned.`);
   try {
     if (d.form) showForm(m, d, page);
     const gray = drawGray(m, d, page, W, H);
@@ -764,7 +785,24 @@ function shrink(k, w, h, at) {
 
 function rights(m, doc) {
   const flags = m.FPDF_GetDocPermissions(doc);
-  return { mayPrint: (flags & MAY_PRINT) !== 0, mayAdd: (flags & MAY_COMMENT) !== 0, mayFill: (flags & (MAY_COMMENT | MAY_FILL)) !== 0 };
+  const arrange = m.FPDF_GetSecurityHandlerRevision(doc) > 2 ? MAY_ARRANGE : 0; // means nothing in the oldest kind
+  return { mayPrint: (flags & MAY_PRINT) !== 0, mayAdd: (flags & MAY_COMMENT) !== 0, mayFill: (flags & (MAY_COMMENT | MAY_FILL)) !== 0, mayArrange: (flags & (MAY_CHANGE | arrange)) !== 0 };
+}
+
+// Turns a page, given in quarter turns.
+function turnPage(m, d, place, turn) {
+  delete d.text[place]; // it can come in another order now
+  const page = m.FPDF_LoadPage(d.doc, place);
+  if (!page) return;
+  const before = m.FPDFPage_GetRotation(page);
+  if (before !== turn) {
+    // Older versions didn't write down which way up the page was.
+    eachStamp(m, page, (annot, about) => {
+      withUtf16(m, writeStamp({ ...about, turn: before }), (ptr) => m.FPDFAnnot_SetStringValue(annot, STAMP_KEY, ptr));
+    }, (about) => about.turn !== undefined);
+    m.FPDFPage_SetRotation(page, turn);
+  }
+  m.FPDF_ClosePage(page);
 }
 
 const handlers = {
@@ -807,7 +845,7 @@ const handlers = {
     const d = docs.get(id);
     if (!d) return { result: null };
     const page = m.FPDF_LoadPage(d.doc, index);
-    if (!page) throw new Error(`Page ${index + 1} is damaged and can't be shown.`);
+    if (!page) throw new Error(`Page ${inWindow(d, index) + 1} is damaged and can't be shown.`);
     const bitmap = m.FPDFBitmap_CreateEx(width, height, FORMAT_BGRA, 0, 0);
     if (!bitmap) { m.FPDF_ClosePage(page); throw new Error('Not enough memory to show this page.'); }
     let image;
@@ -911,8 +949,101 @@ const handlers = {
     const d = docs.get(id);
     if (!d) return { result: null };
     const pages = [];
-    for (let i = 0, count = m.FPDF_GetPageCount(d.doc); i < count; i++) if (hasAnnot(m, d, i, ANNOT_WIDGET)) pages.push(i);
+    for (let i = 0, count = countOf(m, d); i < count; i++) if (hasAnnot(m, d, inFile(d, i), ANNOT_WIDGET)) pages.push(i);
     return { result: { pages, signed: isSigned(m, d) } };
+  },
+
+  // Which object each page of the file is. In a few files, one is used for several pages.
+  pageObjects(m, { id }) {
+    const d = docs.get(id);
+    return { result: d ? Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i)) : null };
+  },
+
+  // Puts the pages in another order, turned or not. `order` is the place in the file of each
+  // one that is kept. `turns` is how far each page in the file is turned from how it was
+  // opened, in quarters.
+  arrange(m, { id, order, turns }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    d.objects ??= handlers.pageObjects(m, { id }).result;
+    d.turns ??= turns.map((_, i) => ({ from: m.EPDF_GetPageRotationByIndex(d.doc, i), by: 0 }));
+    d.turns.forEach((t, i) => {
+      if (t.by === turns[i]) return;
+      t.by = turns[i];
+      turnPage(m, d, i, (t.from + t.by) % 4);
+    });
+    d.order = order.length === turns.length && order.every((v, i) => v === i) ? null : order;
+    d.edited = true;
+    return { result: null };
+  },
+
+  // The links on a page that lead to another page, as { boxes, page, y }, or to a website, as
+  // { boxes, url }. Addresses in the text count too, unless they are already part of a link.
+  // Each box is [x, y, width, height], as fractions of the page.
+  links(m, { id, index }) {
+    const d = docs.get(id), SCALE = 20000, heap = m.pdfium.wasmExports, mem = heap.malloc(32);
+    const f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+    const result = d && withText(m, d, index, (page, text) => {
+      const found = [];
+      const box = (l, t, r, b) => {
+        const [[x0, y0], [x1, y1]] = [[l, t], [r, b]].map(([x, y]) => {
+          m.FPDF_PageToDevice(page, 0, 0, SCALE, SCALE, 0, x, y, mem, mem + 4);
+          return [m.pdfium.getValue(mem, 'i32') / SCALE, m.pdfium.getValue(mem + 4, 'i32') / SCALE];
+        });
+        return [Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)];
+      };
+      // A link that runs over several lines can have a box for each, if they are inside its own.
+      const boxesOf = (annot, link) => {
+        if (!m.FPDFAnnot_GetRect(annot, mem)) return [];
+        const [l, t, r, b] = [f(0), f(1), f(2), f(3)], parts = [];
+        for (let i = 0, n = m.FPDFLink_CountQuadPoints(link); i < n; i++) {
+          if (!m.FPDFLink_GetQuadPoints(link, i, mem)) return [box(l, t, r, b)];
+          const xs = [0, 2, 4, 6].map(f), ys = [1, 3, 5, 7].map(f), part = [Math.min(...xs), Math.max(...ys), Math.max(...xs), Math.min(...ys)];
+          if (part[0] < l - 1 || part[1] > t + 1 || part[2] > r + 1 || part[3] < b - 1 || part[2] - part[0] < 1 || part[1] - part[3] < 1) return [box(l, t, r, b)];
+          parts.push(part);
+        }
+        return parts.length ? parts.map((part) => box(...part)) : [box(l, t, r, b)];
+      };
+      for (let i = 0, n = m.FPDFPage_GetAnnotCount(page); i < n; i++) {
+        const annot = m.FPDFPage_GetAnnot(page, i);
+        if (!annot) continue;
+        const link = m.FPDFAnnot_GetSubtype(annot) === ANNOT_LINK && !(m.FPDFAnnot_GetFlags(annot) & HIDDEN) ? m.FPDFAnnot_GetLink(annot) : 0;
+        if (link) {
+          // An action can also lead to another file, which has places too.
+          const action = m.FPDFLink_GetAction(link), type = action ? m.FPDFAction_GetType(action) : 0;
+          const dest = !action ? m.FPDFLink_GetDest(d.doc, link) : type === GO_TO ? m.FPDFAction_GetDest(d.doc, action) : 0;
+          let url = '';
+          if (type === WEB) {
+            const size = m.FPDFAction_GetURIPath(d.doc, action, 0, 0), ptr = heap.malloc(size + 1);
+            m.FPDFAction_GetURIPath(d.doc, action, ptr, size);
+            url = size ? m.pdfium.UTF8ToString(ptr, size) : '';
+            heap.free(ptr);
+          }
+          const place = dest ? m.FPDFDest_GetDestPageIndex(d.doc, dest) : -1, to = leadsTo(d, place);
+          if (url) found.push({ boxes: boxesOf(annot, link), url });
+          else if (to >= 0 && to < countOf(m, d)) found.push({ boxes: boxesOf(annot, link), page: to, y: placeOnPage(m, d.doc, place, dest, mem) });
+          else found.push({ boxes: boxesOf(annot, link) }); // leads nowhere, or to something PDF View doesn't open
+        }
+        m.FPDFPage_CloseAnnot(annot);
+      }
+      const taken = found.flatMap(({ boxes }) => boxes), web = m.FPDFLink_LoadWebLinks(text);
+      for (let i = 0, n = web ? m.FPDFLink_CountWebLinks(web) : 0; i < n; i++) {
+        const boxes = [];
+        for (let k = 0, count = m.FPDFLink_CountRects(web, i); k < count; k++) {
+          if (m.FPDFLink_GetRect(web, i, k, mem, mem + 8, mem + 16, mem + 24)) boxes.push(box(...[0, 8, 16, 24].map((at) => m.pdfium.getValue(mem + at, 'double'))));
+        }
+        const isTaken = boxes.some(([x, y, w, h]) => taken.some(([X, Y, W, H]) => x + w / 2 > X && x + w / 2 < X + W && y + h / 2 > Y && y + h / 2 < Y + H));
+        if (isTaken) continue;
+        const size = m.FPDFLink_GetURL(web, i, 0, 0), ptr = heap.malloc(size * 2 + 2);
+        m.FPDFLink_GetURL(web, i, ptr, size);
+        found.push({ boxes, url: m.pdfium.UTF16ToString(ptr, size * 2) });
+        heap.free(ptr);
+      }
+      if (web) m.FPDFLink_CloseWebLinks(web);
+      return found.filter(({ url, page: to }) => url || to !== undefined);
+    });
+    heap.free(mem);
+    return { result: result ?? null };
   },
 
   // The fields on a page that can be filled in. `at` is what setField needs. The box is
@@ -1087,7 +1218,7 @@ const handlers = {
       d.edited = true;
       if (older.length) d.leftovers = true;
     } finally { m.FPDF_ClosePage(page); }
-    return { result: { alsoOn: d.sharing.get(index), isMoved } };
+    return { result: { alsoOn: d.sharing.get(index).map((i) => inWindow(d, i)).filter((i) => i >= 0), isMoved } };
   },
 
   // Making a new PDF happens in a worker of its own: `append` once for each file, then
@@ -1140,7 +1271,7 @@ const handlers = {
   bookmarks(m, { id }) {
     const d = docs.get(id);
     if (!d) return { result: null };
-    const { doc } = d, mem = m.pdfium.wasmExports.malloc(32), count = m.FPDF_GetPageCount(doc);
+    const { doc } = d, mem = m.pdfium.wasmExports.malloc(32), count = countOf(m, d);
     const items = [], seen = new Set();
     const visit = (parent, level) => {
       for (let mark = m.FPDFBookmark_GetFirstChild(doc, parent); mark; mark = m.FPDFBookmark_GetNextSibling(doc, mark)) {
@@ -1149,10 +1280,10 @@ const handlers = {
         // An action can also lead to another file.
         const action = m.FPDFBookmark_GetAction(mark);
         const dest = !action ? m.FPDFBookmark_GetDest(doc, mark) : m.FPDFAction_GetType(action) === GO_TO ? m.FPDFAction_GetDest(doc, action) : 0;
-        const page = dest ? m.FPDFDest_GetDestPageIndex(doc, dest) : -1, leads = page >= 0 && page < count;
+        const place = dest ? m.FPDFDest_GetDestPageIndex(doc, dest) : -1, page = leadsTo(d, place), leads = page >= 0 && page < count;
         items.push({
           title: readText(m, (ptr, size) => m.FPDFBookmark_GetTitle(mark, ptr, size)) || (leads ? `Page ${page + 1}` : '(No name)'),
-          level, page: leads ? page : null, y: leads ? placeOnPage(m, doc, page, dest, mem) : 0,
+          level, page: leads ? page : null, y: leads ? placeOnPage(m, doc, place, dest, mem) : 0,
         });
         if (level < DEEPEST) visit(mark, level + 1);
       }
@@ -1169,10 +1300,10 @@ const handlers = {
     const d = docs.get(id);
     if (!d) return { result: null };
     if (from === 0) d.found = { tagged: [], tagTime: 0, lines: [], usage: new Map(), chars: 0 };
-    const count = m.FPDF_GetPageCount(d.doc), { found } = d;
+    const count = countOf(m, d), { found } = d;
     let next = from;
     for (const stop = performance.now() + 30; next < count && performance.now() < stop; next++) {
-      withText(m, d, next, (page, text) => readLines(m, page, text, next, found));
+      withText(m, d, inFile(d, next), (page, text) => readLines(m, page, text, next, found));
     }
     if (next < count) return { result: { next } };
     d.found = null;
@@ -1191,9 +1322,10 @@ const handlers = {
     let chars = 0, next = from;
     if (!d || !pattern) return { result: { found, chars, next: to } };
     for (const stop = performance.now() + 30; next < to && performance.now() < stop; next++) {
-      d.text[next] ??= withText(m, d, next, (page, text) => indexText(readCodes(m, text))) ?? indexText([]);
-      chars += d.text[next].from.length;
-      const spans = findSpans(d.text[next], pattern);
+      const place = inFile(d, next);
+      d.text[place] ??= withText(m, d, place, (page, text) => indexText(readCodes(m, text))) ?? indexText([]);
+      chars += d.text[place].from.length;
+      const spans = findSpans(d.text[place], pattern);
       if (spans.length) found.push([next, spans]);
     }
     return { result: { found, chars, next } };
@@ -1276,7 +1408,7 @@ const handlers = {
     if (!d) return { result: null };
     const texts = [];
     for (const stop = performance.now() + 30; next <= to.page && performance.now() < stop; next++) {
-      texts.push(withText(m, d, next, (page, text) => {
+      texts.push(withText(m, d, inFile(d, next), (page, text) => {
         const codes = readCodes(m, text);
         return toText(codes, next === from.page ? from.i : 0, next === to.page ? Math.min(to.i, codes.length) : codes.length);
       }) ?? '');
@@ -1342,9 +1474,12 @@ const handlers = {
   },
 };
 
-self.onmessage = async ({ data: { call, type, args } }) => {
+self.onmessage = async ({ data: { call, type, args = {} } }) => {
   try {
-    const m = await ready;
+    const m = await ready, d = docs.get(args.id);
+    // `index` is the page in the window, and `place` the same page in the file.
+    if (d && args.index !== undefined) args.index = inFile(d, args.index);
+    if (args.place !== undefined) args.index = args.place;
     const { result, transfer = [] } = await handlers[type](m, args);
     self.postMessage({ call, result }, transfer);
   } catch (e) {

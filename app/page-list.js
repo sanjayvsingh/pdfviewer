@@ -18,3 +18,10 @@ export function parsePages(text, count) {
   }
   return { pages, list: parts.join(',') };
 }
+
+// The other way round, for page numbers in order: [1, 3, 6, 7, 8] is "1, 3, 6-8".
+export function listPages(pages) {
+  const runs = [];
+  for (const n of pages) if (n - 1 === runs.at(-1)?.[1]) runs.at(-1)[1] = n; else runs.push([n, n]);
+  return runs.map(([from, to]) => (from === to ? from : `${from}-${to}`)).join(', ');
+}

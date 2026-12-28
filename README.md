@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text, shapes and signatures, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text, shapes and signatures, turns, deletes and reorders pages, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -23,6 +23,8 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Phones: layout, touch, opening shared files | Working |
 | Fill in forms and save them | Working |
 | Add text, shapes and signatures to any page | Working |
+| Links, to websites and to other pages | Working |
+| Turn, delete and reorder pages | Working |
 
 Changing the text a PDF already has, comments and OCR are deliberately left out.
 
@@ -62,7 +64,9 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 | `Ctrl+T` | Add text, shapes or a signature |
 | `Ctrl+Z` / `Ctrl+Y`, while adding | Undo / redo |
 | Arrow keys, on something you added | Move it a little, or more with `Shift` |
-| `Ctrl+S` | Save what you filled in or added |
+| `Ctrl+G` | Organize pages |
+| `Alt+←`, after following a link to another page | Go back |
+| `Ctrl+S` | Save your changes |
 | `Ctrl+Shift+S` | Save it, and choose again where to |
 | `Tab` / `Shift+Tab` | Next / previous field of a form |
 | `Ctrl+B` | Show or hide the contents |
@@ -88,6 +92,7 @@ Pages fill the width of the screen. Buttons that don't fit in the toolbar are in
 - **Select text:** hold a finger on a word, then drag the blue dots to select more. **Copy** and **Select all** appear beside it.
 - **Forms:** tap a field to type in it. The page zooms in, and **Next** on the keyboard goes to the next field. Saving puts a copy in the phone's downloads.
 - **Text, shapes and signatures:** **⋮ > Add text, shapes or signature**. Tap to place text, draw shapes, drag things and sign with your finger. While you draw a shape, scroll with two fingers. Android has its own serif and monospace letters, so a line can become a little shorter or longer once you tap **Done**.
+- **Organize pages:** **⋮ > Organize pages**. Tap pages to choose them. To move one, hold it and then drag it.
 - **Contents:** the list lies over the page, and closes once you pick a section or press Back.
 - **Share:** **⋮ > Share** sends the file to another app.
 - **Print:** Android prints from its sharing window. Pick the paper size in PDF View, then choose **Print** there.
@@ -129,11 +134,35 @@ Drag something to move it, and click text again to change it. The dot at the cor
 Save as you would a form. The page itself isn't changed, because what you add lies on top of it, as a stamp does. So you can open the file in PDF View again later, and move, change or remove it. Printing, extracting, merging and sharing include it.
 
 - **Signatures are pictures of your handwriting.** They aren't digital signatures, which prove who signed and that nothing changed since.
-- **Signatures you keep** stay in this browser on this device, and are never sent anywhere. Anyone who uses PDF View on it can use them. Clear **Keep it for next time** if you share the device, or click the ✕ on one to forget it.
+- **Signatures you keep** stay in this browser on this device, and are never sent anywhere. Anyone who uses PDF View on it can use them. Clear **Keep it for next time** if you share the device, or click the cross on one to forget it.
 - **Find** doesn't look in the text you add.
 - **Anyone can remove it.** Another PDF editor can move or delete what you added. To prevent that, print the file to a new PDF.
 - **Digitally signed files:** other programs will show that they were changed after signing. What you saved in such a file and removed later stays in its history.
 - **Passwords** stay on the file. If its author has turned off adding things, PDF View asks for the author's password first.
+
+### Links
+
+Click a link to follow it. Links to a website or an email address open in your browser or mail program, and the address shows when you point at one. Web addresses that are only text work too. After a link to another page, `Alt+←` goes back.
+
+You can still select the text of a link by dragging over it. Links that would open another file or start a program do nothing.
+
+### Organize pages
+
+Press `Ctrl+G` or click the four squares to see all pages at once. Click a page to choose it, `Ctrl`+click to add more, `Shift`+click for a run of pages, or `Ctrl+A` for all.
+
+- **Turn:** the two arrows at the left of the bar turn the chosen pages a quarter.
+- **Delete:** the trash can, or `Del`.
+- **Reorder:** drag the chosen pages where you want them. The arrows in the bar, or `Alt+←` and `Alt+→`, move them one place.
+- **Undo:** `Ctrl+Z` and `Ctrl+Y` undo and redo, also after you save, for as long as the tab is open.
+
+Double-click a page, or press `Enter`, to go back to reading there. **Extract pages** starts with the pages you chose.
+
+The file only changes when you save. Then deleted pages, and form fields that were only on them, are really gone from it. In some unusual files, a picture from a deleted page can stay in the file, though no page shows it. Bookmarks, links and form fields keep working.
+
+- **Things you added** turn along with their page. To change them, turn the page back first.
+- **Page labels** such as i, ii, iii are dropped when you delete or reorder pages, so other programs count from 1.
+- **Digitally signed files:** other programs will show that they were changed after signing, and deleted pages stay in the file's history.
+- **Passwords** stay on the file. If its author has turned off changing the pages, PDF View asks for the author's password first.
 
 ### Contents
 
@@ -236,17 +265,19 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `.github/workflows/release.yml` | Puts a release on the website |
 | `update.cmd`, `server.mjs` | Install a test copy from this folder |
 | `app/index.html`, `app/style.css` | The window |
-| `app/main.js` | Tabs, passwords, scrolling, zoom, selecting, forms, printing, extracting, merging |
+| `app/main.js` | Tabs, passwords, scrolling, zoom, links, selecting, forms, printing, extracting, merging |
 | `app/engine.js` | Background thread that runs PDFium |
 | `app/clean.js` | Finds text and photos, and removes the rest |
 | `app/headings.js` | Works out headings from how text looks |
 | `app/find-text.js` | Text matching for search |
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
-| `app/page-list.js` | Reads page lists such as `1,3,6-8` |
+| `app/page-list.js` | Reads and writes page lists such as `1,3,6-8` |
 | `app/forms.js` | The boxes that lie over a form's fields |
+| `app/pages.js` | The window to turn, delete and reorder pages |
 | `app/add.js`, `app/stamps.js` | Adding text, ticks, shapes and signatures |
 | `app/signature.js` | The signature window, and taking ink from a photo |
-| `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied, and tidies up filled-in forms |
+| `app/inflate.js` | Unpacks the text of pages, to see which pictures they use |
+| `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied, writes the new order of pages, and tidies up filled-in forms |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |
 | `app/sw.js` | Keeps the offline copy, and takes in files shared on a phone |
 | `app/manifest.webmanifest` | Name, icon and `.pdf` file association |
@@ -254,6 +285,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/icons/` | App icon: `icon.svg` is the original, the PNGs are made from it |
 | `app/update.*` | The page `update.cmd` opens. It isn't on the website |
 | `app/vendor/pdfium/` | PDFium and its licenses |
+| `tests/` | The tests, which aren't part of the app. See [tests/README.md](tests/README.md) |
 
 ## Develop
 
@@ -264,6 +296,8 @@ You need [Node.js](https://nodejs.org/) 22 or later.
 3. The first time, click **Install PDF View** on that page. After that, click **Restart now** in the test copy if it is open.
 
 The test copy is separate from the one installed from the website, and has a date for a version. Both are called PDF View, so uninstall the test copy if you don't need it.
+
+To run the tests: `node tests/run.mjs`. [tests/README.md](tests/README.md) says what they need.
 
 ### Release
 
@@ -293,6 +327,6 @@ To undo a bad release, revert the change and release it with a new, higher versi
 
 PDF View includes [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) 2.15.1 (MIT), which contains PDFium (Apache 2.0). Their licenses are in `app/vendor/pdfium/`.
 
-The toolbar icons are from [Font Awesome Free](https://fontawesome.com) 7.3.1 ([CC BY 4.0](https://fontawesome.com/license/free)), inlined as SVG in `app/index.html`. The contents, share and menu icons are `toc`, `chevron_right`, `share` and `more_vert` from [Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
+The icons in the app are [Material Symbols](https://github.com/google/material-design-icons) by Google (Apache 2.0), inlined as SVG in `app/index.html`.
 
 © Sanjay Singh, 2026

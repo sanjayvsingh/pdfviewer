@@ -1,9 +1,10 @@
 import { writePdf } from './pdf-writer.js';
 import { arrange, hit, unitAt, highlight, ends } from './select-text.js';
-import { parsePages } from './page-list.js';
+import { parsePages, listPages } from './page-list.js';
 import { dropTitle } from './headings.js';
 import { makeField, makeLocked, readField, showField, lettersMissing } from './forms.js';
 import { makeAdding } from './add.js';
+import { makeOrganizer } from './pages.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -106,7 +107,7 @@ async function openOne({ file, handle }, startedAt) {
   const id = nextDoc++;
   const opened = await openInEngine(file.name, id, buffer);
   if (!opened) return; // no password given
-  const { count, sizes, title, isForm, mayPrint, mayFill, mayAdd, hasPassword } = opened;
+  const { count, sizes, title, isForm, mayPrint, mayFill, mayAdd, mayArrange, hasPassword } = opened;
   startedAt = Math.max(startedAt, lastAsked); // don't count typing a password, for this file or one before it
 
   const scroller = document.createElement('div');
@@ -116,7 +117,7 @@ async function openOne({ file, handle }, startedAt) {
   sheet.className = 'sheet';
   scroller.append(sheet);
   const doc = {
-    id, name: file.name, title, file, handle, count, sizes, isForm, mayPrint, mayFill, mayAdd, hasPassword, scroller, sheet,
+    id, name: file.name, title, file, handle, count, sizes, isForm, mayPrint, mayFill, mayAdd, mayArrange, hasPassword, scroller, sheet,
     changed: false, edits: 0, redraw: { all: 0, pages: new Map() },
     fit: isTouch ? 'width' : 'page', zoom: 1, clean: null, selection: null, tops: new Float64Array(count), mounted: new Map(),
     place: null, startedAt, timing: '',
@@ -531,7 +532,7 @@ function addTab(doc) {
   name.onclick = () => activate(doc);
   const close = document.createElement('button');
   close.className = 'close';
-  close.textContent = '✕';
+  close.append($('cross').content.cloneNode(true));
   close.title = 'Close (Ctrl+W)';
   close.ariaLabel = `Close ${doc.name}`;
   close.onclick = () => closeDoc(doc);
@@ -542,6 +543,7 @@ function addTab(doc) {
 }
 
 function activate(doc) {
+  if (doc !== active) organizer.close();
   endDrag();
   if (active) {
     storeTyped();
@@ -556,7 +558,6 @@ function activate(doc) {
   }
   $('tabs').hidden = !docs.length;
   $('empty').hidden = !!docs.length;
-  for (const id of ['contents', 'share', 'print', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'add', 'clean', 'extract', 'find', 'page']) $(id).disabled = !doc;
   document.title = doc ? doc.title || doc.name : 'PDF View';
   $('page-count').textContent = doc ? `of ${doc.count}` : '';
   $('timing').textContent = doc?.timing ?? '';
@@ -596,6 +597,7 @@ function closeDoc(doc) {
 function dropDoc(doc) {
   const i = docs.indexOf(doc);
   if (i < 0) return;
+  if (doc === active) organizer.close();
   for (const p of [...doc.mounted.keys()]) unmount(doc, p);
   docs.splice(i, 1);
   doc.tab.remove();
@@ -670,7 +672,7 @@ function unmount(d, i) {
 
 function refresh() {
   const d = active;
-  if (!d?.count) return;
+  if (!d?.count || organizer.isOpen()) return;
   const top = d.scroller.scrollTop, h = d.scroller.clientHeight;
   const from = pageAt(d, top - h), to = pageAt(d, top + h * 2);
   for (const [i, { div }] of [...d.mounted]) if ((i < from - 1 || i > to + 1) && !div.contains(document.activeElement)) unmount(d, i);
@@ -713,7 +715,7 @@ async function pump() {
   try {
     for (;;) {
       const d = active;
-      if (!d || settleTimer) break;
+      if (!d || settleTimer || organizer.isOpen()) break;
       const middle = d.scroller.scrollTop + d.scroller.clientHeight / 2;
       let best = -1, bestDist = Infinity;
       for (const [i, p] of d.mounted) {
@@ -725,6 +727,7 @@ async function pump() {
         for (const i of d.mounted.keys()) {
           if (d.isForm) loadFields(d, i);
           if (d.adding) adding.load(d, i);
+          loadLinks(d, i);
           loadText(d, i); // for selecting, once the drawing is done
         }
         break;
@@ -778,8 +781,8 @@ function setZoom(zoom, fit = null, anchorX, anchorY) {
   refresh();
 }
 const STEPS = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6];
-const zoomIn = () => active && setZoom(STEPS.find((z) => z > active.zoom + 0.005) ?? MAX_ZOOM);
-const zoomOut = () => active && setZoom(STEPS.findLast((z) => z < active.zoom - 0.005) ?? MIN_ZOOM);
+const zoomIn = () => active && !organizer.isOpen() && setZoom(STEPS.find((z) => z > active.zoom + 0.005) ?? MAX_ZOOM);
+const zoomOut = () => active && !organizer.isOpen() && setZoom(STEPS.findLast((z) => z < active.zoom - 0.005) ?? MIN_ZOOM);
 
 view.addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;
@@ -882,6 +885,12 @@ function tapPage(x, y) {
   if (twice) {
     const width = fitZoom(d, 'width');
     if (d.zoom < width * 1.5) setZoom(width * 2, null, x - box.left, y - box.top); else setZoom(0, 'width', x - box.left, y - box.top);
+    return;
+  }
+  const link = !s && linkNear(x, y);
+  if (link) {
+    lastTap = null;
+    link.click();
     return;
   }
   const near = s?.grips && textNear(x, y), here = near && { page: near.page, i: near.at.char };
@@ -995,7 +1004,7 @@ function openContents(open) {
 
 // Fills the panel for the file on show.
 function showContents() {
-  const d = active, open = contentsOpen &&= !!d;
+  const d = active, open = (contentsOpen &&= !!d) && !organizer.isOpen();
   $('contents').ariaExpanded = String(open);
   $('contents-panel').hidden = !open;
   $('contents-shade').hidden = !open || !isNarrow.matches;
@@ -1069,7 +1078,7 @@ async function findContents(d) {
   const show = (status) => { c.status = status; if (d === active) showContents(); };
   try {
     const own = await engine('bookmarks', { id: d.id });
-    if (!own) return; // closed
+    if (!own || d.contents !== c) return; // closed, or its pages changed
     const marks = dropTitle(own, d.title); // the title only shows if there is nothing else
     c.items = nest(marks.length ? marks : own);
     const useful = marks.filter((item) => item.page !== null).length;
@@ -1078,7 +1087,7 @@ async function findContents(d) {
     let r;
     for (let from = 0; !r?.items; from = r.next) {
       r = await engine('headings', { id: d.id, from });
-      if (!r) return;
+      if (!r || d.contents !== c) return;
       if (!r.items) show(`Looking for headings… ${Math.floor((r.next / d.count) * 100)}%`);
     }
     const headings = dropTitle(r.items, d.title);
@@ -1095,7 +1104,7 @@ function goToSection(item, clicked) {
   const d = active, s = d.scroller;
   s.scrollTop = sectionTop(d, item) - GAP;
   // Near the end, the page can't scroll far enough to tell which section was picked.
-  d.contents.picked = { item, top: s.scrollTop };
+  if (d.contents?.items.includes(item)) d.contents.picked = { item, top: s.scrollTop };
   if (isNarrow.matches) openContents(false);
   if (clicked || isNarrow.matches) s.focus({ preventScroll: true });
   refresh();
@@ -1141,6 +1150,74 @@ $('contents-list').onkeydown = (e) => {
   rows[to]?.firstElementChild.focus();
 };
 isNarrow.addEventListener('change', showContents);
+
+// ---------- links ----------
+// Links to a page have a `to`. Clicking doesn't get in the way of selecting text: that starts on
+// a link as anywhere else, and then the link isn't followed. doc.trail is where links were
+// followed from, for going back.
+const WEBSITES = ['https:', 'http:', 'mailto:']; // a file could also ask to open programs or run scripts
+
+function addressOf(url) {
+  try {
+    const { protocol, href } = new URL(/^www\./i.test(url) ? `http://${url}` : url);
+    return WEBSITES.includes(protocol) ? href : null;
+  } catch { return null; }
+}
+
+function loadLinks(d, i) {
+  const p = d.mounted.get(i);
+  p.linkJob ??= engine('links', { id: d.id, index: i }).then((items) => {
+    if (!items?.length || d.mounted.get(i) !== p) return;
+    const layer = document.createElement('div');
+    layer.className = 'links';
+    for (const { boxes, url, page, y } of items) {
+      const address = url && addressOf(url);
+      if (url && !address) continue;
+      boxes.forEach(([left, top, w, h], n) => {
+        const link = document.createElement('a');
+        if (address) Object.assign(link, { href: address, target: '_blank', rel: 'noopener noreferrer', title: address });
+        else Object.assign(link, { to: { page, y }, role: 'link', tabIndex: 0, title: `Page ${page + 1}` });
+        if (n || d.isForm) link.tabIndex = -1; // Tab goes to a link once, and in a form to its fields
+        link.ariaLabel = link.title;
+        Object.assign(link.style, { left: `${left * 100}%`, top: `${top * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
+        layer.append(link);
+      });
+    }
+    layer.onclick = (e) => {
+      const link = e.target.closest('a');
+      if (!link) return;
+      if (link.to || d.selection || e.detail > 1) e.preventDefault(); // the second click of two is for selecting
+      if (link.to && !d.selection && e.detail < 2) followLink(d, link.to);
+    };
+    layer.onkeydown = (e) => { if (e.key === 'Enter' && e.target.to) followLink(d, e.target.to); };
+    if (layer.children.length) p.div.insertBefore(layer, p.fields ?? null); // fields lie on top
+  }).catch(() => {}); // a damaged page has already been reported
+  return p.linkJob;
+}
+
+function followLink(d, to) {
+  (d.trail ??= []).push(placeOf(d));
+  goToSection(to, true);
+}
+
+// Alt+Left. Returns whether there was somewhere to go back to.
+function goBack() {
+  const d = active, at = d?.trail?.pop();
+  if (!at) return false;
+  d.scroller.scrollTop = d.tops[at.page] + at.down * pageH(d, at.page);
+  d.scroller.scrollLeft = at.left * d.sheetW;
+  refresh();
+  return true;
+}
+
+// The link at a point, or close to it, as fingers aren't exact.
+function linkNear(x, y) {
+  for (const [dx, dy] of [[0, 0], [0, -8], [0, 8], [-8, 0], [8, 0]]) {
+    const link = document.elementFromPoint(x + dx, y + dy)?.closest('.links a');
+    if (link) return link;
+  }
+  return null;
+}
 
 // ---------- finding text ----------
 // pages maps a page index to { spans, rects }; rects are looked up when first needed.
@@ -1708,18 +1785,78 @@ const adding = makeAdding({
 
 function toggleAdding() {
   if (!active) return;
+  organizer.close();
   if (active.adding) adding.close();
   else if (active.mayAdd) { storeTyped(); setSelection(active, null); adding.open(); } else offerUnlock(active, 'mayAdd');
 }
 
 const showSave = () => { $('save').hidden = !active?.isForm && !active?.canSave; };
 
-// The bars that belong to the file on show, one at a time.
+// The bars that belong to the file on show, one at a time, and the buttons that work now.
+const FOR_FILES = ['share', 'print', 'add', 'clean', 'pages', 'extract'];
+const FOR_PAGES = ['contents', 'zoom-out', 'zoom-in', 'fit-width', 'fit-page', 'find', 'page']; // not while organizing them
 function showBars() {
+  for (const id of FOR_FILES) $(id).disabled = !active;
+  for (const id of FOR_PAGES) $(id).disabled = !active || organizer.isOpen();
+  $('pages').ariaPressed = String(organizer.isOpen());
   showSave();
   adding.showBar();
   showCleanBar();
 }
+
+// ---------- organizing pages ----------
+const organizer = makeOrganizer({ $, engine, isTouch, watchBack, visiblePage, setPages, current: () => active,
+  onOpen: (d) => {
+    storeTyped();
+    adding.close();
+    if (!$('find-bar').hidden) closeFind();
+    setSelection(d, null);
+    d.scroller.inert = true;
+  },
+  onOpened: () => { showBars(); showContents(); },
+  onClose: (d, page) => {
+    d.scroller.inert = false;
+    showBars();
+    showContents();
+    if (d.form) engine('form', { id: d.id }).then((form) => { if (form) d.form = form; }).catch(() => {});
+    if (page !== visiblePage()) goToPage(page + 1); else refresh();
+    d.scroller.focus({ preventScroll: true });
+  },
+});
+
+function toggleOrganizer() {
+  if (!active?.count) return;
+  if (organizer.isOpen()) organizer.close();
+  else if (active.mayArrange) organizer.open(); else offerUnlock(active, 'mayArrange');
+}
+
+// Changes which pages a file has, as in pages.js. Whatever goes by page numbers starts anew.
+function setPages(d, pages) {
+  for (const i of [...d.mounted.keys()]) unmount(d, i);
+  d.fileSizes ??= d.sizes; // of all pages, not turned
+  d.turns ??= Array(d.count).fill(0);
+  d.pages = pages;
+  d.count = pages.length;
+  d.sizes = new Float32Array(pages.flatMap(({ n, turn }) => {
+    const [w, h] = [d.fileSizes[n * 2], d.fileSizes[n * 2 + 1]];
+    d.turns[n] = turn;
+    return turn % 2 ? [h, w] : [w, h];
+  }));
+  d.tops = new Float64Array(d.count);
+  engine('arrange', { id: d.id, order: pages.map(({ n }) => n), turns: [...d.turns] }).catch((e) => {
+    d.failed = e.message;
+    notice(`${d.name}: ${e.message}`);
+  });
+  d.contents = d.anchor = null;
+  d.undo = d.redo = d.trail = undefined; // the bar's Undo for what was added
+  d.saidAlso = false;
+  d.redraw = { all: d.redraw.all + 1, pages: new Map() };
+  d.edits++;
+  setChanged(d, true);
+  layout(d);
+  $('page-count').textContent = `of ${d.count}`;
+}
+$('pages').onclick = toggleOrganizer;
 
 // ---------- saving a filled-in form or what was added ----------
 // Saving can replace the file or make a new one, so the first time, a window asks. The tab
@@ -1741,7 +1878,8 @@ function setChanged(d, changed) {
 function watchChanges() {
   watchBack('save', isAndroid && docs.some((d) => d.changed), () => {
     // What was opened before the first change comes first.
-    if (watchers.add) adding.close();
+    if (watchers.pages) organizer.close();
+    else if (watchers.add) adding.close();
     else if (watchers.find) closeFind();
     else if (watchers.contents) openContents(false);
     else { closeDoc(active?.changed ? active : docs.find((d) => d.changed)); return; }
@@ -1764,6 +1902,7 @@ async function saveDoc(choose = false) {
 
 function askToSave(doc, closing = false, problem = '') {
   const own = hasPickers && !!doc.handle;
+  cancelJob(saving?.job);
   saving = { doc, closing, job: null };
   $('save-name').textContent = closing ? `${doc.name} has changes that aren't saved yet.` : `Your changes can go in ${own ? `${doc.name}, or in ` : ''}a new file.`;
   $('save-signed').hidden = !doc.form?.signed;
@@ -1845,7 +1984,10 @@ $('save-new').onclick = () => saveFromDialog(saveAsNew);
 $('save-drop').onclick = () => { const { doc } = saving; $('save-dialog').close(); dropDoc(doc); };
 $('save-cancel').onclick = () => $('save-dialog').close();
 $('save-dialog').oncancel = (e) => { if ($('save-cancel').disabled) e.preventDefault(); };
+// The browser only tells that a window was closed when it next draws. By then it can be open
+// again, so opening it does what is left to do as well.
 $('save-dialog').onclose = () => {
+  if ($('save-dialog').open) return;
   cancelJob(saving?.job);
   saving = null;
   watchChanges();
@@ -1864,7 +2006,7 @@ let exporting = null;
 function showCleanBar() {
   const c = active?.clean;
   $('clean').ariaPressed = String(!!c);
-  $('clean-bar').hidden = !c || active.adding;
+  $('clean-bar').hidden = !c || active.adding || organizer.isOpen();
   if (!c) return;
   $('clean-mode').value = c.mode;
   $('clean-strength').value = c.strength;
@@ -1873,6 +2015,7 @@ function showCleanBar() {
 
 function toggleClean() {
   if (!active) return;
+  organizer.close();
   adding.close();
   active.clean = active.clean ? null : { mode: 'text', strength: 40, showOriginal: false };
   showCleanBar();
@@ -1889,19 +2032,20 @@ function changeClean() {
 async function makeCleanCopy(doc, job, onProgress) {
   storeTyped();
   const { mode, strength } = doc.clean;
-  let { edits } = doc, pages = [];
-  for (let i = 0; i < doc.count; i++) {
-    if (doc.edits !== edits) { edits = doc.edits; pages = []; i = 0; } // all pages have to have the same in them
-    onProgress(i + 1, doc.count);
-    const page = await engine('cleanForPrint', {
-      id: doc.id, index: i, width: doc.sizes[i * 2], height: doc.sizes[i * 2 + 1], options: { mode, strength },
-    });
-    if (job.cancelled) return null;
-    if (!page) throw new Error('the file was closed.');
-    pages.push(page);
-    if (i === doc.count - 1 && doc.edits !== edits) i = -1;
+  for (;;) { // all over again if the file changes meanwhile, so all pages have the same in them
+    const { edits } = doc, pages = [];
+    for (let i = 0; i < doc.count && doc.edits === edits; i++) {
+      onProgress(i + 1, doc.count);
+      const page = await engine('cleanForPrint', {
+        id: doc.id, index: i, width: doc.sizes[i * 2], height: doc.sizes[i * 2 + 1], options: { mode, strength },
+      }).catch((e) => { if (doc.edits === edits) throw e; });
+      if (job.cancelled) return null;
+      if (doc.edits !== edits) break;
+      if (!page) throw new Error('the file was closed.');
+      pages.push(page);
+    }
+    if (doc.edits === edits) return writePdf(pages);
   }
-  return writePdf(pages);
 }
 
 async function saveCleanCopy() {
@@ -1952,7 +2096,7 @@ function openExtract() {
   if (!active?.count || building) return;
   extracting = active;
   $('extract-name').textContent = `From ${extracting.name}, ${extracting.count === 1 ? '1 page' : `${extracting.count.toLocaleString()} pages`}`;
-  $('extract-pages').value = visiblePage() + 1;
+  $('extract-pages').value = organizer.chosen().length ? listPages(organizer.chosen()) : visiblePage() + 1;
   $('extract-clean').hidden = !extracting.clean;
   $('extract-password').hidden = !extracting.hasPassword;
   checkExtract();
@@ -1987,6 +2131,7 @@ const MAX_MERGE = 2.15e9;
 
 function openMerge() {
   if (building) return;
+  doneMerging();
   const files = docs.filter((d) => d.count).map(({ id, name, count, hasPassword, file, handle }) => ({ id, name, count, hasPassword, file, handle, own: false }));
   merging = { files, loading: 0 };
   $('merge-status').textContent = '';
@@ -2086,13 +2231,14 @@ $('merge-list').ondragend = () => { dragged = null; showMerge(); };
 $('merge').onclick = openMerge;
 $('merge-add').onclick = () => pickFiles(addToMerge);
 $('merge-cancel').onclick = () => $('merge-dialog').close();
-$('merge-dialog').onclose = () => {
+function doneMerging() {
   cancelJob(building);
   made = null;
   for (const f of merging.files) if (f.own) engine('close', { id: f.id });
   merging = { files: [], loading: 0 };
   dragged = null;
-};
+}
+$('merge-dialog').onclose = () => { if (!$('merge-dialog').open) doneMerging(); };
 $('merge-form').onsubmit = (e) => {
   e.preventDefault();
   const { files } = merging;
@@ -2127,7 +2273,7 @@ function printDoc() {
 
 // Offers to unlock what a file's author turned off: 'mayPrint' or 'mayFill'.
 function offerUnlock(doc, what) {
-  notice(`${doc.name} doesn't allow ${{ mayPrint: 'printing', mayFill: 'filling in its form', mayAdd: 'adding anything to it' }[what]}. Its author turned that off.`,
+  notice(`${doc.name} doesn't allow ${{ mayPrint: 'printing', mayFill: 'filling in its form', mayAdd: 'adding anything to it', mayArrange: 'changing its pages' }[what]}. Its author turned that off.`,
     { label: "Enter the author's password", run: () => unlockDoc(doc, what) });
 }
 
@@ -2141,7 +2287,7 @@ async function unlockDoc(doc, what) {
     const allowed = await inTurn(() => {
       if (!docs.includes(doc)) return null; // closed since
       activate(doc);
-      return askPassword(`${{ mayPrint: 'Printing', mayFill: 'Filling in', mayAdd: 'Adding to' }[what]} ${doc.name} needs its author's password. This can differ from the one that opens it.`,
+      return askPassword(`${{ mayPrint: 'Printing', mayFill: 'Filling in', mayAdd: 'Adding to', mayArrange: 'Changing the pages of' }[what]} ${doc.name} needs its author's password. This can differ from the one that opens it.`,
         async (password) => {
           const rights = await engine('unlock', { id: doc.id, password });
           return rights?.[what] ? rights : null;
@@ -2152,6 +2298,7 @@ async function unlockDoc(doc, what) {
     activate(doc); // another file may have opened meanwhile
     if (what === 'mayPrint') printDoc();
     if (what === 'mayAdd' && !doc.adding) toggleAdding();
+    if (what === 'mayArrange' && !organizer.isOpen()) toggleOrganizer();
   } catch (e) { notice(`${doc.name}: ${e.message}`); }
 }
 
@@ -2261,7 +2408,7 @@ $('page').onkeydown = (e) => {
 };
 
 // In a small window, the buttons that don't fit are listed in a menu.
-const MORE = ['share', 'print', 'add', 'clean', 'extract', 'merge', 'zoom-in', 'zoom-out', 'fit-width', 'fit-page', 'about'];
+const MORE = ['share', 'print', 'add', 'clean', 'pages', 'extract', 'merge', 'zoom-in', 'zoom-out', 'fit-width', 'fit-page', 'about'];
 $('more-menu').addEventListener('beforetoggle', (e) => {
   if (e.newState !== 'open') return;
   $('more-menu').style.top = `${Math.min($('more').getBoundingClientRect().bottom, innerHeight / 4)}px`;
@@ -2292,9 +2439,12 @@ addEventListener('keydown', (e) => {
     if (!e.ctrlKey) return; // the menu's own keys
     $('text-menu').hidePopover();
   }
+  if (!document.querySelector('dialog[open], :popover-open') && organizer.onKey(e)) { e.preventDefault(); return; }
+  if (!e.ctrlKey && e.altKey && e.key === 'ArrowLeft' && !document.querySelector('dialog[open]') && !e.target.matches?.(FIELDS) && (organizer.isOpen() || goBack())) { e.preventDefault(); return; }
   if (!document.querySelector('dialog[open]') && !e.ctrlKey && !e.altKey) {
     if (e.key === 'F3') {
       e.preventDefault();
+      if (organizer.isOpen()) return;
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
     } else if (e.key === 'Escape' && !document.querySelector(':popover-open') && !Object.keys(watchers).some((name) => name !== 'save')) {
       if (active?.selection) e.preventDefault(); // or `watchers.save` would ask about saving
@@ -2303,7 +2453,7 @@ addEventListener('keydown', (e) => {
     }
   }
   if (!e.ctrlKey || e.altKey) return;
-  if (document.querySelector('dialog[open]')) { if (/^[befmopstw]$/i.test(e.key)) e.preventDefault(); return; }
+  if (document.querySelector('dialog[open]')) { if (/^[befgmopstw]$/i.test(e.key)) e.preventDefault(); return; }
   const key = e.key.toLowerCase(), typing = e.target.matches?.('input[type="text"], textarea');
   let run = null;
   if (key === 'o') run = () => pickFiles();
@@ -2311,16 +2461,17 @@ addEventListener('keydown', (e) => {
   else if (key === 't' && active) run = toggleAdding;
   else if (key === 'z' && active?.adding && !typing) run = e.shiftKey ? adding.redo : adding.undo;
   else if (key === 'y' && active?.adding && !typing) run = adding.redo;
+  else if (key === 'g') run = toggleOrganizer;
   else if (key === 'e') run = openExtract;
   else if (key === 'm') run = openMerge;
-  else if (key === 'f') run = openFind;
+  else if (key === 'f') run = () => $('find').disabled || openFind();
   else if (key === 'p') run = printDoc;
   else if (key === 's') run = () => { if (active) { storeTyped(); if (active.changed) saveDoc(e.shiftKey); } };
   else if (key === 'a' && active && !typing) run = selectAll;
   else if ((key === 'c' || key === 'insert') && active?.selection && !typing && getSelection().isCollapsed) run = copySelection;
   else if (key === '=' || key === '+') run = zoomIn;
   else if (key === '-') run = zoomOut;
-  else if (key === '0') run = () => setZoom(0, 'width');
+  else if (key === '0') run = () => $('fit-width').click();
   else if (key === 'w' && active) run = () => closeDoc(active);
   else if (key === 'tab' && docs.length) {
     run = () => activate(docs[(docs.indexOf(active) + (e.shiftKey ? docs.length - 1 : 1)) % docs.length]);

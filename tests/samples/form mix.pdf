@@ -1,0 +1,339 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 5 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/AcroForm <<
+/Fields [ 8 0 R 10 0 R 12 0 R 14 0 R 17 0 R 20 0 R ]
+/DR <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/DA (\057F 12 Tf 0 g)
+>>
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 6 0 R
+/Annots [ 8 0 R 21 0 R 10 0 R 12 0 R 14 0 R 17 0 R 20 0 R 22 0 R ]
+>>
+endobj
+6 0 obj
+<<
+/Length 45
+>>
+stream
+BT /F 18 Tf 0 Tr 72 700 Td (Form page) Tj ET
+
+endstream
+endobj
+7 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 38
+>>
+stream
+ BT /F 12 Tf 2 4 Td (SHOWNVALUE) Tj ET
+endstream
+endobj
+8 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (a)
+/V (SHOWNVALUE)
+/DA (\057F 12 Tf 0 g)
+/F 4
+/Rect [ 72 600 272 620 ]
+/AP <<
+/N 7 0 R
+>>
+>>
+endobj
+9 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 35
+>>
+stream
+ BT /F 12 Tf 2 4 Td (NOVIEWA) Tj ET
+endstream
+endobj
+10 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (b)
+/V (NOVIEWA)
+/DA (\057F 12 Tf 0 g)
+/F 32
+/Rect [ 72 560 272 580 ]
+/AP <<
+/N 9 0 R
+>>
+>>
+endobj
+11 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 35
+>>
+stream
+ BT /F 12 Tf 2 4 Td (NOVIEWB) Tj ET
+endstream
+endobj
+12 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (c)
+/V (NOVIEWB)
+/DA (\057F 12 Tf 0 g)
+/F 36
+/Rect [ 72 520 272 540 ]
+/AP <<
+/N 11 0 R
+>>
+>>
+endobj
+13 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 39
+>>
+stream
+ BT /F 12 Tf 2 4 Td (HIDDENVALUE) Tj ET
+endstream
+endobj
+14 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (d)
+/V (HIDDENVALUE)
+/DA (\057F 12 Tf 0 g)
+/F 2
+/Rect [ 72 480 272 500 ]
+/AP <<
+/N 13 0 R
+>>
+>>
+endobj
+15 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 100 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 35
+>>
+stream
+ BT /F 12 Tf 2 4 Td (TICKEDX) Tj ET
+endstream
+endobj
+16 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 100 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 34
+>>
+stream
+ BT /F 12 Tf 2 4 Td (EMPTYX) Tj ET
+endstream
+endobj
+17 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Btn
+/T (X)
+/V /Yes
+/AS /Yes
+/F 4
+/Rect [ 72 440 172 460 ]
+/AP <<
+/N <<
+/Yes 15 0 R
+/Off 16 0 R
+>>
+>>
+>>
+endobj
+18 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 100 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 35
+>>
+stream
+ BT /F 12 Tf 2 4 Td (TICKEDY) Tj ET
+endstream
+endobj
+19 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 100 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 34
+>>
+stream
+ BT /F 12 Tf 2 4 Td (EMPTYY) Tj ET
+endstream
+endobj
+20 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Btn
+/T (Y)
+/V /Off
+/AS /Off
+/F 4
+/Rect [ 72 400 172 420 ]
+/AP <<
+/N <<
+/Yes 18 0 R
+/Off 19 0 R
+>>
+>>
+>>
+endobj
+21 0 obj
+<<
+/Type /Annot
+/Subtype /Link
+/Rect [ 72 300 272 320 ]
+/A <<
+/S /URI
+/URI (https\072\057\057example\056com\057x)
+>>
+>>
+endobj
+22 0 obj
+<<
+/Type /Annot
+/Subtype /Square
+/Contents (a comment)
+/C [ 1 0 0 ]
+/F 4
+/Rect [ 300 300 400 400 ]
+>>
+endobj
+xref
+0 23
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000113 00000 n 
+0000000284 00000 n 
+0000000381 00000 n 
+0000000579 00000 n 
+0000000674 00000 n 
+0000000851 00000 n 
+0000001004 00000 n 
+0000001178 00000 n 
+0000001330 00000 n 
+0000001505 00000 n 
+0000001658 00000 n 
+0000001837 00000 n 
+0000001993 00000 n 
+0000002168 00000 n 
+0000002342 00000 n 
+0000002500 00000 n 
+0000002675 00000 n 
+0000002849 00000 n 
+0000003007 00000 n 
+0000003143 00000 n 
+trailer
+<<
+/Size 23
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+3261
+%%EOF

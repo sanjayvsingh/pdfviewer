@@ -1,0 +1,196 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 1
+/Kids [ 5 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/AcroForm <<
+/Fields [ 9 0 R 11 0 R 13 0 R ]
+/DR <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/DA (\057F 12 Tf 0 g)
+>>
+/OCProperties <<
+/OCGs [ 7 0 R ]
+/D <<
+/Order [ <feff0391039220ac0081> [ 7 0 R ] ]
+/OFF [ 7 0 R ]
+>>
+>>
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+/Properties <<
+/L2 7 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 6 0 R
+/Annots [ 9 0 R 11 0 R 13 0 R ]
+>>
+endobj
+6 0 obj
+<<
+/Length 96
+>>
+stream
+/OC /L2 BDC 1 0 0 rg 300 500 100 100 re f EMC 0 g BT /F 18 Tf 0 Tr 72 700 Td (Greek page) Tj ET
+
+endstream
+endobj
+7 0 obj
+<<
+/Type /OCG
+/Name <feff0391039220ac0081>
+>>
+endobj
+8 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 40
+>>
+stream
+BT /F 12 Tf 2 4 Td (SECRETLAYERED) Tj ET
+endstream
+endobj
+9 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (a)
+/V (SECRETLAYERED)
+/DA (\057F 12 Tf 0 g)
+/F 2
+/Rect [ 72 600 272 620 ]
+/AP <<
+/N 8 0 R
+>>
+/OC 7 0 R
+>>
+endobj
+10 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 34
+>>
+stream
+BT /F 12 Tf 2 4 Td (ONLAYER) Tj ET
+endstream
+endobj
+11 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (b)
+/V (ONLAYER)
+/DA (\057F 12 Tf 0 g)
+/F 4
+/Rect [ 72 560 272 580 ]
+/AP <<
+/N 10 0 R
+>>
+/OC 7 0 R
+>>
+endobj
+12 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/Length 37
+>>
+stream
+BT /F 12 Tf 2 4 Td (PLAINFIELD) Tj ET
+endstream
+endobj
+13 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/FT /Tx
+/T (c)
+/V (PLAINFIELD)
+/DA (\057F 12 Tf 0 g)
+/F 4
+/Rect [ 72 520 272 540 ]
+/AP <<
+/N 12 0 R
+>>
+>>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000113 00000 n 
+0000000367 00000 n 
+0000000464 00000 n 
+0000000655 00000 n 
+0000000801 00000 n 
+0000000862 00000 n 
+0000001041 00000 n 
+0000001207 00000 n 
+0000001381 00000 n 
+0000001543 00000 n 
+0000001720 00000 n 
+trailer
+<<
+/Size 14
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1875
+%%EOF

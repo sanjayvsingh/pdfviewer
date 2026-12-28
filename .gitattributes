@@ -3,3 +3,4 @@
 *.wasm binary
 *.png binary
 app/vendor/** -text
+*.pdf binary

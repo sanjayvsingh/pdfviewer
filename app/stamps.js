@@ -71,10 +71,15 @@ export function shapePaths(stamp) {
 
 const isNumber = (v) => typeof v === 'number' && Math.abs(v) < 1e6;
 
-// What a file says about a stamp, or null if it isn't one of ours.
+// What a file says about a stamp, or null if it isn't one of ours. `turn` is how far the page
+// was turned when it was added.
 export function readStamp(json) {
   let s;
   try { s = JSON.parse(json); } catch { return null; }
+  const about = check(s);
+  return about && [0, 1, 2, 3].includes(s.turn) ? { ...about, turn: s.turn } : about;
+}
+function check(s) {
   if (!s || !Array.isArray(s.color) || s.color.length !== 3 || !s.color.every((v) => Number.isInteger(v) && v >= 0 && v < 256)) return null;
   const { kind, color, start } = s;
   if (kind === 'text' && typeof s.text === 'string' && isNumber(s.size) && s.size > 0 && isNumber(s.h) && s.h > 0) return { kind, color, text: s.text, size: s.size, h: s.h, ...(Object.hasOwn(FONTS, s.font) ? { font: s.font } : null) };
@@ -88,7 +93,7 @@ export function readStamp(json) {
   }
   return kind === 'picture' ? { kind, color } : null;
 }
-export const writeStamp = ({ kind, color, text, size, font, w, h, strokes, shape, start, pen }) => JSON.stringify({ kind, color, text, size, font, w: shape && w, h: text || shape ? h : undefined, strokes, shape, start, pen });
+export const writeStamp = ({ kind, color, text, size, font, w, h, strokes, shape, start, pen, turn }) => JSON.stringify({ kind, color, text, size, font, w: shape && w, h: text || shape ? h : undefined, strokes, shape, start, pen, turn });
 
 // Draws ink or a picture on a canvas that shows nothing else, `width` pixels wide.
 export function paint(canvas, { kind, color, strokes, pen, image, w, h }, width) {

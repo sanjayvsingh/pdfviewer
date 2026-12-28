@@ -123,7 +123,8 @@ export function makeAdding(host) {
       size.className = 'size';
       box.append(canvas, size);
     }
-    Object.assign(remove, { className: 'remove', textContent: '✕', title: 'Remove (Delete)', ariaLabel: 'Remove', tabIndex: -1 });
+    Object.assign(remove, { className: 'remove', title: 'Remove (Delete)', ariaLabel: 'Remove', tabIndex: -1 });
+    remove.append(document.getElementById('cross').content.cloneNode(true));
     remove.onclick = () => removeBox(box);
     box.append(remove);
     box.onfocus = () => select(box);
@@ -147,7 +148,7 @@ export function makeAdding(host) {
     } else if (box.lines) {
       const { line, head } = shapePaths(stamp), d1 = line.flat().join(' '), d2 = head?.flat().join(' ') ?? '', color = `rgb(${stamp.color})`;
       const set = (el, values) => { for (const [name, value] of Object.entries(values)) el.setAttribute(name, value); };
-      set(box.querySelector('svg'), { viewBox: `0 0 ${stamp.w} ${stamp.h}` });
+      set(box.querySelector(':scope > svg'), { viewBox: `0 0 ${stamp.w} ${stamp.h}` });
       set(box.lines.line, { d: d1, fill: 'none', stroke: color, 'stroke-width': stamp.pen, 'stroke-linecap': stamp.shape === 'arrow' ? 'round' : 'butt' });
       set(box.lines.head, { d: d2, fill: color });
       set(box.lines.hit, { d: `${d1} ${d2}` });

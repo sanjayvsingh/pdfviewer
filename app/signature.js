@@ -186,7 +186,7 @@ async function showKept() {
     use.append(canvas);
     use.onclick = () => finish(signature);
     drop.className = 'drop';
-    drop.textContent = '✕';
+    drop.append(document.getElementById('cross').content.cloneNode(true));
     drop.title = drop.ariaLabel = 'Forget this signature';
     drop.onclick = () => {
       const kept = JSON.stringify(packed);
@@ -212,11 +212,13 @@ $('sign-go').onclick = async () => {
   finish(signature);
 };
 $('sign-cancel').onclick = () => $('sign-dialog').close();
-$('sign-dialog').onclose = () => { done?.(null); done = null; clear(); };
+const end = () => { done?.(null); done = null; clear(); };
+$('sign-dialog').onclose = () => { if (!$('sign-dialog').open) end(); }; // it can be open again by now
 
 // Returns a signature, or null. `lost` tells that it couldn't be kept for next time.
 export async function askSignature() {
   await showKept();
+  end();
   $('sign-dialog').showModal();
   clear();
   return new Promise((resolve) => { done = resolve; });

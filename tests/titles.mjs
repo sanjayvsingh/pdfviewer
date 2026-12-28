@@ -1,0 +1,8 @@
+// Titles that say nothing are not used.
+import {readFileSync} from 'node:fs';import {pathToFileURL} from 'node:url';
+const A=import.meta.dirname+'/../app/';const {dropTitle}=await import(pathToFileURL(A+'headings.js'));
+const it=s=>s.split('|').map(x=>({level:x.search(/\S/),title:x.trim()})),out=r=>r.map(x=>' '.repeat(x.level)+x.title).join('|');let bad=0;
+for(const [list,title,want] of [['RFC 9110|HTTP Semantics| Abstract| 1. Intro|  a','RFC 9110: HTTP Semantics','Abstract|1. Intro| a'],['A|B','A','B'],['A','A',''],['A| B','','A| B'],['A| B| C|D','a.','B|C|D'],['The big| book|  One','The Big Book','One'],['The|Other','The other thing','The|Other'],['***|A','A','***|A'],['A|B','A B',''],['Report| Intro|Budget| Costs','Report','Report| Intro|Budget| Costs'],['Report| Intro|  x|Index','Report','Intro| x|Index'],['Report|Budget| Costs','Report','Budget| Costs'],['Café|x','Café','x']]){const g=out(dropTitle(it(list),title));if(g!==want){bad++;console.log('FAIL',list,title,g)}}
+const src=readFileSync(A+'engine.js','utf8'),re=eval(src.match(/NO_TITLE = (.*);/)[1]);
+for(const [t,w] of [['Microsoft Word - Letter.doc',1],['Microsoft PowerPoint - Plan',1],['Microsoft Azure - Overview',0],['untitled',1],['Untitled document',1],['Untitled Goose Game',0],['Document1',1],['Document retention policy',0],['report_v2.indd',1],['C:\\x\\a.docx',1],['Node.js',0],['2025 Publication 17',0],['Slide 1',1],['PowerPoint Presentation',1],['Book of Tea',0],['Untitled presentation',1],['Untitled design',1],['scan.jpg',1],['Microsoft Word -',1]])if(re.test(t)!==!!w){bad++;console.log('FAIL title',t)}
+console.log(bad?'bad':'PASS titles');

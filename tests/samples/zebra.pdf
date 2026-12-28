@@ -1,0 +1,170 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 5
+/Kids [ 5 0 R 7 0 R 9 0 R 11 0 R 13 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 6 0 R
+>>
+endobj
+6 0 obj
+<<
+/Length 202
+>>
+stream
+BT /F 18 Tf 0 Tr 72 700 Td (The zebra cafÈ is open) Tj ET
+BT /F 18 Tf 0 Tr 72 670 Td (a striped) Tj ET
+BT /F 18 Tf 0 Tr 72 650 Td (zebra walks and ze-) Tj ET
+BT /F 18 Tf 0 Tr 72 630 Td (bra runs) Tj ET
+
+endstream
+endobj
+7 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 8 0 R
+/Rotate 90
+>>
+endobj
+8 0 obj
+<<
+/Length 55
+>>
+stream
+BT /F 18 Tf 0 Tr 72 700 Td (Sideways zebra here) Tj ET
+
+endstream
+endobj
+9 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 10 0 R
+/Rotate 180
+/CropBox [ 100 300 500 600 ]
+>>
+endobj
+10 0 obj
+<<
+/Length 55
+>>
+stream
+BT /F 18 Tf 0 Tr 200 400 Td (Cropped zebra page) Tj ET
+
+endstream
+endobj
+11 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 12 0 R
+>>
+endobj
+12 0 obj
+<<
+/Length 54
+>>
+stream
+BT /F 18 Tf 0 Tr 72 60 Td (Nothing on this one) Tj ET
+
+endstream
+endobj
+13 0 obj
+<<
+/Type /Page
+/Resources <<
+/Font <<
+/F 4 0 R
+>>
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Contents 14 0 R
+>>
+endobj
+14 0 obj
+<<
+/Length 92
+>>
+stream
+0.1 0.15 0.3 rg 0 0 612 792 re f 1 g BT /F 24 Tf 0 Tr 72 90 Td (Bottom zebra on dark) Tj ET
+
+endstream
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000139 00000 n 
+0000000188 00000 n 
+0000000285 00000 n 
+0000000416 00000 n 
+0000000669 00000 n 
+0000000811 00000 n 
+0000000916 00000 n 
+0000001089 00000 n 
+0000001195 00000 n 
+0000001328 00000 n 
+0000001433 00000 n 
+0000001566 00000 n 
+trailer
+<<
+/Size 15
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+1709
+%%EOF

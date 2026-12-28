@@ -1,0 +1,247 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/Producer (pypdf)
+>>
+endobj
+2 0 obj
+<<
+/Type /Pages
+/Count 3
+/Kids [ 5 0 R 6 0 R 7 0 R ]
+>>
+endobj
+3 0 obj
+<<
+/Type /Catalog
+/Pages 2 0 R
+/AcroForm <<
+/Fields [ 10 0 R 13 0 R 14 0 R 15 0 R 18 0 R 19 0 R ]
+/DR <<
+/Font <<
+/Helv 4 0 R
+>>
+>>
+/DA (\057Helv 12 Tf 0 g)
+>>
+>>
+endobj
+4 0 obj
+<<
+/Type /Font
+/Subtype /Type1
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+>>
+endobj
+5 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Annots [ 11 0 R 13 0 R 14 0 R 16 0 R ]
+>>
+endobj
+6 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Annots [ 12 0 R 17 0 R ]
+>>
+endobj
+7 0 obj
+<<
+/Type /Page
+/Resources <<
+>>
+/MediaBox [ 0.0 0.0 612 792 ]
+/Parent 2 0 R
+/Annots [ 18 0 R 19 0 R ]
+>>
+endobj
+8 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/Helv 4 0 R
+>>
+>>
+/Length 53
+>>
+stream
+/Tx BMC q BT /Helv 12 Tf 0 g 2 5 Td (OLD) Tj ET Q EMC
+endstream
+endobj
+9 0 obj
+<<
+/Type /XObject
+/Subtype /Form
+/BBox [ 0 0 200 20 ]
+/Resources <<
+/Font <<
+/Helv 4 0 R
+>>
+>>
+/Length 53
+>>
+stream
+/Tx BMC q BT /Helv 12 Tf 0 g 2 5 Td (OLD) Tj ET Q EMC
+endstream
+endobj
+10 0 obj
+<<
+/T (name)
+/DA (\057Helv 12 Tf 0 g)
+/FT /Tx
+/V (OLD)
+/Kids [ 11 0 R 12 0 R ]
+>>
+endobj
+11 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 700 250 720 ]
+/F 4
+/P 5 0 R
+/Parent 10 0 R
+/AP <<
+/N 8 0 R
+>>
+>>
+endobj
+12 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 700 250 720 ]
+/F 4
+/P 6 0 R
+/Parent 10 0 R
+/AP <<
+/N 9 0 R
+>>
+/Q 1
+>>
+endobj
+13 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 600 250 630 ]
+/F 4
+/P 5 0 R
+/FT /Ch
+/T (one)
+/Opt [ (Option 1) (Option 2) (Option 3) (Option 4) (Option 5) (Option 6) ]
+/DA (\057Helv 12 Tf 0 g)
+/Ff 0
+>>
+endobj
+14 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 500 250 530 ]
+/F 4
+/P 5 0 R
+/FT /Ch
+/T (many)
+/Opt [ (Option 1) (Option 2) (Option 3) (Option 4) (Option 5) (Option 6) ]
+/DA (\057Helv 12 Tf 0 g)
+/Ff 2097152
+>>
+endobj
+15 0 obj
+<<
+/T (pick)
+/DA (\057Helv 12 Tf 0 g)
+/FT /Ch
+/Ff 131072
+/Opt [ (Option 1) (Option 2) (Option 3) (Option 4) (Option 5) (Option 6) ]
+/Kids [ 16 0 R 17 0 R ]
+>>
+endobj
+16 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 400 250 420 ]
+/F 4
+/P 5 0 R
+/Parent 15 0 R
+>>
+endobj
+17 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 400 250 420 ]
+/F 4
+/P 6 0 R
+/Parent 15 0 R
+>>
+endobj
+18 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 600 250 630 ]
+/F 4
+/P 7 0 R
+/FT /Sig
+/T (sign)
+>>
+endobj
+19 0 obj
+<<
+/Type /Annot
+/Subtype /Widget
+/Rect [ 50 500 250 530 ]
+/F 4
+/P 7 0 R
+/FT /Btn
+/T (button)
+/Ff 65536
+>>
+endobj
+xref
+0 20
+0000000000 65535 f 
+0000000015 00000 n 
+0000000054 00000 n 
+0000000125 00000 n 
+0000000303 00000 n 
+0000000400 00000 n 
+0000000534 00000 n 
+0000000654 00000 n 
+0000000774 00000 n 
+0000000969 00000 n 
+0000001164 00000 n 
+0000001262 00000 n 
+0000001387 00000 n 
+0000001517 00000 n 
+0000001731 00000 n 
+0000001952 00000 n 
+0000002127 00000 n 
+0000002233 00000 n 
+0000002339 00000 n 
+0000002449 00000 n 
+trailer
+<<
+/Size 20
+/Root 3 0 R
+/Info 1 0 R
+>>
+startxref
+2571
+%%EOF

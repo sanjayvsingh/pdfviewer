@@ -6,8 +6,10 @@
 // `attach` hangs these things on the pages under names of our own, and afterwards
 // `restore` moves them to where they belong. Both work by adding an update to the end
 // of a file that PDFium has just written, which has a plain layout. So do `tidyForm`,
-// which puts right what PDFium leaves in a filled-in form, and `addFilled`, which looks
-// after signed ones.
+// which puts right what PDFium leaves in a filled-in form, `arrangePages`, and `addFilled`,
+// which looks after signed files.
+
+import { inflate } from './inflate.js';
 
 const LAYERS_NOTE = '/PdfViewLayers', ANNOTS_NOTE = '/PdfViewAnnots';
 const NOT_ON_SCREEN = 2 | 32; // field flags: hidden | no view
@@ -118,7 +120,16 @@ function open(bytes) {
   };
   const follow = (v) => (v?.ref !== undefined ? (offsets.has(v.ref) ? read(v.ref) : undefined) : v);
   const list = (v) => { const l = follow(v); return Array.isArray(l) ? l : []; };
-  return { bytes, start, trailer, offsets, read, follow, list };
+  // What is in a stream, unpacked. Throws if it's packed in a way that is rare for text.
+  const unpack = (n) => {
+    const r = new Reader(bytes, offsets.get(n));
+    r.word(); r.word(); r.word();
+    const about = r.value(), filter = follow(about.get('/Filter')), ways = Array.isArray(filter) ? filter.map(follow) : filter ? [filter] : [];
+    if (r.word() !== 'stream' || ways.some((way) => !['/FlateDecode', '/Fl'].includes(way)) || (ways.length && about.has('/DecodeParms'))) throw new Error('it is packed in an unusual way.');
+    const from = r.at + (bytes[r.at] === 13 ? 2 : 1);
+    return ways.reduce(inflate, bytes.subarray(from, from + +follow(about.get('/Length'))));
+  };
+  return { bytes, start, trailer, offsets, read, follow, list, unpack };
 }
 
 // The parts to add to the end of the file so that these objects replace the old ones.
@@ -219,6 +230,232 @@ export function restore(bytes, pages) {
     changed.set(root, file.read(root).set(LAYERS, new Map([['/OCGs', all], ['/D', settings]])));
   }
   return changed.size ? update(file, changed) : null;
+}
+
+const KINDS = ['/XObject', '/Pattern', '/Shading', '/ExtGState', '/Properties']; // what a page uses by name
+const HANDED_DOWN = ['/Resources', '/MediaBox', '/CropBox', '/Rotate'];
+
+// Returns what to add to a file so that it has only these pages, in this order. Both lists are
+// object numbers. PDFium can move pages too, but they lose what they have from the group they
+// are in, such as their size and fonts. What was on the other pages is replaced with nothing,
+// and so are form fields and descriptions of what was there. It's gone once the file is written
+// again. `plain` gives the file without a password, if it has one.
+export function arrangePages(bytes, all, pages, plain) {
+  const file = open(bytes), changed = new Map(), gone = new Set(), kept = new Set(pages);
+  // Objects as they will be. One that was changed is read only once.
+  const read = new Map();
+  const follow = (v) => {
+    if (v?.ref === undefined) return v;
+    if (!read.has(v.ref)) read.set(v.ref, file.follow(v));
+    return read.get(v.ref);
+  };
+  const list = (v) => { const l = follow(v); return Array.isArray(l) ? l : []; };
+  const change = (ref) => changed.set(ref, read.get(ref));
+  const annotsOf = (page) => list(page.get('/Annots')).map((v) => v.ref).filter((ref) => ref !== undefined);
+  const { ref: rootAt } = file.trailer.get('/Root'), root = follow({ ref: rootAt }), top = root.get('/Pages');
+
+  const topPages = follow(top), onKept = new Set(), moved = new Map(), shared = new Set();
+  // The part of the tree that a page has something from, which can be the page.
+  const holder = (ref, key) => {
+    for (let deep = 0; deep < 60; deep++) {
+      const at = follow({ ref });
+      if (!(at instanceof Map)) break;
+      if (at.has(key)) return { ref, at };
+      ref = at.get('/Parent')?.ref;
+    }
+    return {};
+  };
+  for (const n of all) {
+    if (kept.has(n)) continue;
+    const things = follow(holder(n, '/Resources').at?.get('/Resources'));
+    if (things instanceof Map) for (const kind of KINDS) shared.add(follow(things.get(kind)));
+  }
+  for (const n of kept) {
+    const page = follow({ ref: n });
+    if (!(page instanceof Map)) continue; // missing from a damaged file, and it stays that way
+    for (const key of HANDED_DOWN) {
+      const { ref, at } = holder(n, key);
+      if (!at || at === page || at === topPages) continue;
+      // Text in a file with a password only makes sense in the object it is in. So what was a
+      // group of pages becomes what its pages had from it.
+      if (at.get(key) instanceof Map) moved.set(ref, at.get(key));
+      page.set(key, moved.has(ref) && at.get(key) === moved.get(ref) ? { ref } : at.get(key));
+    }
+    change(n);
+    for (const ref of annotsOf(page)) onKept.add(ref);
+  }
+  for (const n of kept) follow({ ref: n })?.set?.('/Parent', top);
+  for (const [ref, value] of moved) { read.set(ref, value); change(ref); }
+  for (const n of all) {
+    const page = kept.has(n) ? null : follow({ ref: n });
+    if (!(page instanceof Map)) continue;
+    for (const ref of annotsOf(page)) if (!onKept.has(ref)) gone.add(ref);
+    gone.add(n);
+  }
+  follow(top).set('/Kids', pages.map((ref) => (ref ? { ref } : 'null'))).set('/Count', String(pages.length));
+  change(top.ref);
+
+  const blanks = new Map();
+  if (gone.size) {
+    dropFields({ follow, list, change }, root, gone, blanks, () => change(rootAt));
+    try { dropTags({ follow, change }, root.get('/StructTreeRoot'), gone); } catch {
+      root.delete('/StructTreeRoot'); // damaged
+      change(rootAt);
+    }
+    shared.delete(undefined);
+    if (shared.size) {
+      try {
+        const { unpack } = file.trailer.has('/Encrypt') ? open(plain()) : file;
+        dropUnused({ follow, list, change, unpack }, { rootAt, top: top.ref, kept, gone, shared });
+      } catch { /* it can't be told what the other pages need, so they keep everything */ }
+    }
+  }
+  // Places given as the number of a page.
+  const place = (value, owner, deep = 0) => {
+    const v = follow(value), save = () => (value?.ref !== undefined ? change(value.ref) : owner());
+    if (Array.isArray(v) && /^\d+$/.test(v[0])) {
+      v[0] = kept.has(all[v[0]]) ? { ref: all[v[0]] } : 'null';
+      save();
+    } else if (v instanceof Map && deep < 3 && ['/GoTo', undefined].includes(follow(v.get('/S')))) place(v.get('/D'), save, deep + 1);
+  };
+  const placesOf = (item, owner) => { for (const key of ['/Dest', '/A']) if (item.has(key)) place(item.get(key), owner); };
+  for (const n of kept) {
+    const page = follow({ ref: n });
+    if (!(page instanceof Map)) continue;
+    const items = page.get('/Annots'), save = () => change(items?.ref ?? n);
+    for (const item of list(items)) {
+      const annot = follow(item);
+      if (annot instanceof Map) placesOf(annot, () => (item.ref !== undefined ? change(item.ref) : save()));
+    }
+  }
+  const seen = new Set(), next = [follow(root.get('/Outlines'))?.get?.('/First')];
+  while (next.length) {
+    const { ref } = next.pop() ?? {}, item = follow({ ref });
+    if (ref === undefined || seen.has(ref) || !(item instanceof Map)) continue;
+    seen.add(ref);
+    placesOf(item, () => change(ref));
+    next.push(item.get('/Next'), item.get('/First'));
+  }
+  // Names for places, in a tree. Older files have a plain list.
+  const names = (value, owner) => {
+    const group = follow(value), save = () => (value?.ref !== undefined ? change(value.ref) : owner());
+    if (!(group instanceof Map) || seen.has(group)) return;
+    seen.add(group);
+    const pairs = group.get('/Names');
+    list(pairs).forEach((v, i) => { if (i % 2) place(v, () => (pairs.ref !== undefined ? change(pairs.ref) : save())); });
+    for (const part of list(group.get('/Kids'))) names(part, save);
+  };
+  const saveRoot = () => change(rootAt), trees = root.get('/Names'), older = root.get('/Dests');
+  names(follow(trees)?.get?.('/Dests'), () => (trees.ref !== undefined ? change(trees.ref) : saveRoot()));
+  if (follow(older) instanceof Map) for (const v of follow(older).values()) place(v, () => (older.ref !== undefined ? change(older.ref) : saveRoot()));
+  place(root.get('/OpenAction'), saveRoot);
+
+  // These number the pages by where they were.
+  if (root.delete('/PageLabels')) saveRoot();
+  for (const ref of gone) changed.set(ref, blanks.get(ref) ?? 'null');
+  return update(file, changed);
+}
+
+// Takes the fields out of a form that were only on pages that are gone. A field can have
+// several boxes, and belong to a group of fields.
+function dropFields({ follow, list, change }, root, gone, blanks, saveRoot) {
+  const seen = new Set();
+  const isLeft = ({ ref }) => {
+    if (ref === undefined || seen.has(ref)) return !gone.has(ref);
+    seen.add(ref);
+    const field = follow({ ref }), parts = field instanceof Map ? list(field.get('/Kids')) : [], left = parts.filter(isLeft);
+    if (!parts.length || left.length === parts.length) return !gone.has(ref);
+    if (!left.length) gone.add(ref);
+    // Each box can have a value in a list, by its place. Then something empty takes its place.
+    else if (list(field.get('/Opt')).length === parts.length) {
+      for (const part of parts) if (!left.includes(part)) blanks.set(part.ref, new Map([['/Type', '/Annot'], ['/Subtype', '/Widget'], ['/Parent', { ref }], ['/Rect', ['0', '0', '0', '0']], ['/F', '2'], ['/AS', '/Off']]));
+    } else { field.set('/Kids', left); change(ref); }
+    return left.length > 0;
+  };
+  const form = root.get('/AcroForm'), fields = follow(form);
+  if (!(fields instanceof Map)) return;
+  for (const key of ['/Fields', '/CO']) if (fields.has(key)) fields.set(key, list(fields.get(key)).filter(isLeft));
+  fields.delete('/XFA'); // everything a second time
+  if (form.ref !== undefined) change(form.ref); else saveRoot();
+}
+
+// Pages can share a list of the pictures and other things that they use, by name. Takes out
+// what the pages that are left don't mention. `shared` has the lists of pages that are gone.
+// Throws if it can't be told what is needed, before anything has changed.
+function dropUnused({ follow, list, change, unpack }, { rootAt, top, kept, gone, shared }) {
+  const plainName = (name) => name.replace(/#([0-9a-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)));
+  const names = (refs) => refs.flatMap((ref) => chars(unpack(ref)).match(/\/[^\0\t\n\f\r <>[\](){}\/%]+/g) ?? []).map(plainName);
+  const needed = new Map([...shared].map((things) => [things, new Set()])), owners = new Map(), loose = [];
+  const uses = (value, owner, refs) => {
+    const all = follow(value);
+    if (!(all instanceof Map)) return;
+    let found = null;
+    for (const kind of KINDS) {
+      const things = follow(all.get(kind));
+      if (!needed.has(things)) continue;
+      owners.set(things, all.get(kind).ref ?? value.ref ?? owner);
+      for (const name of found ??= names(refs)) needed.get(things).add(name);
+    }
+  };
+  uses(follow({ ref: top }).get('/Resources'), top, []);
+  const seen = new Set(), next = [[{ ref: rootAt }, rootAt]];
+  while (next.length) {
+    const [value, owner] = next.pop();
+    if (value?.ref !== undefined) {
+      if (gone.has(value.ref) || seen.has(value.ref)) continue;
+      seen.add(value.ref);
+      next.push([follow(value), value.ref]);
+    } else if (Array.isArray(value)) for (const v of value) { if (typeof v === 'object') next.push([v, owner]); }
+    else if (value instanceof Map) {
+      const contents = value.get('/Contents'), glyphs = follow(value.get('/CharProcs')), isPage = kept.has(owner) && value === follow({ ref: owner });
+      const refs = isPage ? (Array.isArray(follow(contents)) ? list(contents) : [contents]).map((v) => v?.ref)
+        : glyphs instanceof Map ? [...glyphs.values()].map((v) => v.ref) : owner === top ? [] : [owner];
+      const from = isPage && !value.has('/Resources') ? follow({ ref: top }) : value;
+      const drawn = refs.filter((ref) => ref !== undefined && follow({ ref }) !== undefined);
+      if (from.has('/Resources')) uses(from.get('/Resources'), from === value ? owner : top, drawn);
+      // What isn't in its own list can come from that of the page it's on.
+      if (!isPage && (glyphs || follow(value.get('/PatternType')) === '1' || follow(value.get('/Subtype')) === '/Form')) loose.push(...drawn);
+      for (const [key, v] of value) if (typeof v === 'object' && key !== '/StructTreeRoot' && key !== '/Outlines') next.push([v, owner]);
+    }
+  }
+  const anywhere = new Set(names(loose));
+  for (const [things, used] of needed) {
+    if (!owners.has(things)) continue; // only on pages that are gone
+    const extra = [...things.keys()].filter((name) => !used.has(plainName(name)) && !anywhere.has(plainName(name)));
+    for (const name of extra) things.delete(name);
+    if (extra.length) change(owners.get(things));
+  }
+}
+
+// Takes out the tags of what was only on pages that are gone, as they can hold its text or
+// describe its pictures. Tags can point to a page, or leave that to the one they are in.
+function dropTags({ follow, change }, treeAt, gone) {
+  const tree = follow(treeAt), seen = new Set();
+  if (!(tree instanceof Map)) return;
+  const isGone = (v) => v?.ref !== undefined && gone.has(v.ref);
+  // Whether something is left of a part of the tree.
+  const visit = (value, page, owner, deep) => {
+    const part = follow(value);
+    if (!(part instanceof Map)) return !isGone(page); // the number of something on the page
+    if (deep > 400 || (value.ref !== undefined && seen.has(value.ref))) throw new Error('it goes round in circles.');
+    if (value.ref !== undefined) seen.add(value.ref);
+    const own = part.get('/Pg') ?? page, kids = follow(part.get('/K')), isRoot = part === tree;
+    if (part.has('/MCID') || part.has('/Obj')) return !isGone(own) && !isGone(part.get('/Obj'));
+    const save = () => (value.ref !== undefined ? change(value.ref) : owner());
+    const parts = Array.isArray(kids) ? kids : part.has('/K') && kids !== 'null' ? [part.get('/K')] : [];
+    const left = parts.filter((v) => visit(v, own, save, deep + 1));
+    if (!isRoot && (parts.length ? !left.length : isGone(own))) {
+      if (value.ref !== undefined) gone.add(value.ref);
+      return false;
+    }
+    if (left.length < parts.length || isGone(part.get('/Pg'))) {
+      part.set('/K', left);
+      if (isGone(part.get('/Pg'))) part.delete('/Pg');
+      save();
+    }
+    return true;
+  };
+  visit(treeAt, undefined, () => {}, 0);
 }
 
 // Finds what has to change in a filled-in file, as a Map of objects by number. pages are
