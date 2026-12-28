@@ -1,16 +1,25 @@
-// What can be added to a page: text, ticks and signatures. Both the window and the engine draw
+// What can be added to a page: text, ticks, shapes and signatures. Both the window and the engine draw
 // these, from the same measures. In the file they are PDF stamps, which other programs show,
 // and which PDF View can change again.
 //
 // A stamp is { name, kind, x, y, w, h, color } on a page seen upright, in points from its top
 // left corner. By kind, it also has:
-//   text     text and size
+//   text     text, size, and font: a name in FONTS, or none for the first
+//   shape    shape: rect, oval or arrow, and pen, the width of its line in points. An arrow also
+//            has its start: the corner it starts in, [0, 0] for top left to [1, 1].
 //   ink      strokes, each a list [x, y, x, y, ...], and the width of the pen. The stamp is
 //            1000 of these units wide.
 //   picture  image: { width, height, alpha }, how much ink there is in each spot
 
 export const PAD = 2; // points around the text
-export const LINE = 1.2, BASE = 0.945; // the height of a line and where letters stand in it, in font sizes
+export const LINE = 1.2; // the height of a line, in font sizes
+// The fonts every PDF program has, and `base`: where letters stand in a line, in font sizes.
+export const FONTS = {
+  sans: { pdf: 'Helvetica', css: 'Helvetica, Arial, "Liberation Sans", sans-serif', base: 0.945 },
+  serif: { pdf: 'Times-Roman', css: '"Times New Roman", "Liberation Serif", Tinos, serif', base: 0.938 },
+  mono: { pdf: 'Courier', css: '"Courier New", "Liberation Mono", Cousine, monospace', base: 0.867 },
+};
+export const fontOf = (stamp) => FONTS[stamp.font] ?? FONTS.sans;
 export const TICK = { strokes: [[60, 560, 370, 880], [370, 880, 940, 120]], pen: 120, ratio: 1 };
 
 // Whether every program has these letters in its standard font. Others are drawn as a picture.
@@ -30,6 +39,36 @@ export function trace(stroke, move, curve) {
   bend(mid(from, at(count - 1)), at(count - 1));
 }
 
+// ---------- shapes ----------
+const headOf = (pen) => ({ long: pen * 5, half: pen * 2.25 }); // an arrow's
+// How far a shape's line stays from the edge of its box, so that all of it is inside.
+export const marginOf = ({ shape, pen }) => (shape === 'arrow' ? headOf(pen).half : pen / 2);
+
+// The place and size of a shape that goes from one point to another.
+export function between(about, [x1, y1], [x2, y2]) {
+  const m = marginOf(about), box = { x: Math.min(x1, x2) - m, y: Math.min(y1, y2) - m, w: Math.abs(x2 - x1) + m * 2, h: Math.abs(y2 - y1) + m * 2 };
+  return { ...about, ...box, ...(about.shape === 'arrow' ? { start: [+(x1 > x2), +(y1 > y2)] } : null) };
+}
+// The two points it goes between, from the top left corner of its box.
+export function endsOf(stamp) {
+  const m = marginOf(stamp), start = stamp.start ?? [0, 0], sides = [Math.max(0, stamp.w - m * 2), Math.max(0, stamp.h - m * 2)];
+  return [start.map((s, i) => m + s * sides[i]), start.map((s, i) => m + (1 - s) * sides[i])];
+}
+
+// A shape's line, and the head of an arrow, which is filled. They are lists of steps, as in
+// an SVG path, from the top left corner of its box.
+export function shapePaths(stamp) {
+  const [[x1, y1], [x2, y2]] = endsOf(stamp);
+  if (stamp.shape === 'rect') return { line: [['M', x1, y1], ['L', x2, y1], ['L', x2, y2], ['L', x1, y2], ['Z']] };
+  if (stamp.shape === 'oval') {
+    const x = (x1 + x2) / 2, y = (y1 + y2) / 2, a = (x2 - x1) * 0.27614, b = (y2 - y1) * 0.27614;
+    return { line: [['M', x2, y], ['C', x2, y + b, x + a, y2, x, y2], ['C', x - a, y2, x1, y + b, x1, y], ['C', x1, y - b, x - a, y1, x, y1], ['C', x + a, y1, x2, y - b, x2, y], ['Z']] };
+  }
+  const length = Math.hypot(x2 - x1, y2 - y1) || 1, u = (x2 - x1) / length, v = (y2 - y1) / length, { half, long: full } = headOf(stamp.pen), long = Math.min(full, length);
+  const x = x2 - u * long, y = y2 - v * long; // the middle of the back of its head
+  return { line: [['M', x1, y1], ['L', x + u * long * 0.2, y + v * long * 0.2]], head: [['M', x2, y2], ['L', x - v * half, y + u * half], ['L', x + v * half, y - u * half], ['Z']] };
+}
+
 const isNumber = (v) => typeof v === 'number' && Math.abs(v) < 1e6;
 
 // What a file says about a stamp, or null if it isn't one of ours.
@@ -37,14 +76,19 @@ export function readStamp(json) {
   let s;
   try { s = JSON.parse(json); } catch { return null; }
   if (!s || !Array.isArray(s.color) || s.color.length !== 3 || !s.color.every((v) => Number.isInteger(v) && v >= 0 && v < 256)) return null;
-  const { kind, color } = s;
-  if (kind === 'text' && typeof s.text === 'string' && isNumber(s.size) && s.size > 0 && isNumber(s.h) && s.h > 0) return { kind, color, text: s.text, size: s.size, h: s.h };
+  const { kind, color, start } = s;
+  if (kind === 'text' && typeof s.text === 'string' && isNumber(s.size) && s.size > 0 && isNumber(s.h) && s.h > 0) return { kind, color, text: s.text, size: s.size, h: s.h, ...(Object.hasOwn(FONTS, s.font) ? { font: s.font } : null) };
   if (kind === 'ink' && isNumber(s.pen) && Array.isArray(s.strokes) && s.strokes.every((l) => Array.isArray(l) && l.length > 1 && l.length % 2 === 0 && l.every(isNumber))) {
     return { kind, color, strokes: s.strokes, pen: s.pen };
   }
+  if (kind === 'shape' && ['rect', 'oval', 'arrow'].includes(s.shape) && [s.pen, s.w, s.h].every((v) => isNumber(v) && v > 0)) {
+    const shape = { kind, color, shape: s.shape, pen: s.pen, w: s.w, h: s.h };
+    if (s.shape !== 'arrow') return shape;
+    return Array.isArray(start) && start.length === 2 && start.every((v) => v === 0 || v === 1) ? { ...shape, start } : null;
+  }
   return kind === 'picture' ? { kind, color } : null;
 }
-export const writeStamp = ({ kind, color, text, size, h, strokes, pen }) => JSON.stringify({ kind, color, text, size, h, strokes, pen });
+export const writeStamp = ({ kind, color, text, size, font, w, h, strokes, shape, start, pen }) => JSON.stringify({ kind, color, text, size, font, w: shape && w, h: text || shape ? h : undefined, strokes, shape, start, pen });
 
 // Draws ink or a picture on a canvas that shows nothing else, `width` pixels wide.
 export function paint(canvas, { kind, color, strokes, pen, image, w, h }, width) {

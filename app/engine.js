@@ -4,7 +4,7 @@ import { clean } from './clean.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
 import { findHeadings, tidyLevels, roundSize } from './headings.js';
-import { PAD, LINE, BASE, trace, readStamp, writeStamp } from './stamps.js';
+import { PAD, LINE, fontOf, trace, shapePaths, readStamp, writeStamp } from './stamps.js';
 import { LAYERS, attach, restore, tidyForm, addFilled } from './pdf-extras.js';
 
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
@@ -612,17 +612,33 @@ function addStamp(m, d, page, stamp) {
       m.FPDFPageObj_Transform(picture, a * w, b * w, c * h, e * h, ...at(x, y + h));
       objects.push(picture);
     } else if (isText) {
-      d.font ??= m.FPDFText_LoadStandardFont(d.doc, 'Helvetica');
+      const { pdf, base } = fontOf(stamp), font = (d.fonts ??= {})[pdf] ??= m.FPDFText_LoadStandardFont(d.doc, pdf);
       stamp.text.split('\n').forEach((line, i) => {
         if (!line.trim()) return;
-        const text = m.FPDFPageObj_CreateTextObj(d.doc, d.font, stamp.size);
+        const text = m.FPDFPageObj_CreateTextObj(d.doc, font, stamp.size);
         withUtf16(m, line, (ptr) => m.FPDFText_SetText(text, ptr));
         // Other programs cut off what is outside the box, and letters can be a little wider there.
         if (m.FPDFPageObj_GetBounds(text, mem, mem + 4, mem + 8, mem + 12)) w = Math.max(w, m.pdfium.getValue(mem + 8, 'float') + PAD * 2);
-        m.FPDFPageObj_Transform(text, a, b, c, e, ...at(x + PAD, y + PAD + (i * LINE + BASE) * stamp.size));
+        m.FPDFPageObj_Transform(text, a, b, c, e, ...at(x + PAD, y + PAD + (i * LINE + base) * stamp.size));
         m.FPDFPageObj_SetFillColor(text, ...color, 255);
         objects.push(text);
       });
+    } else if (kind === 'shape') {
+      const { line, head } = shapePaths(stamp);
+      for (const steps of head ? [line, head] : [line]) {
+        const [[, ...from], ...rest] = steps, path = m.FPDFPageObj_CreateNewPath(...at(x + from[0], y + from[1]));
+        for (const [how, ...to] of rest) {
+          const spots = []; // in twos
+          for (let i = 0; i < to.length; i += 2) spots.push(...at(x + to[i], y + to[i + 1]));
+          if (how === 'Z') m.FPDFPath_Close(path); else if (how === 'L') m.FPDFPath_LineTo(path, ...spots); else m.FPDFPath_BezierTo(path, ...spots);
+        }
+        m.FPDFPath_SetDrawMode(path, steps === head ? 2 : 0, steps === head ? 0 : 1); // 2 fills it
+        m.FPDFPageObj_SetFillColor(path, ...color, 255);
+        m.FPDFPageObj_SetStrokeColor(path, ...color, 255);
+        m.FPDFPageObj_SetStrokeWidth(path, stamp.pen * Math.hypot(a, b));
+        m.FPDFPageObj_SetLineCap(path, stamp.shape === 'arrow' ? 1 : 0);
+        objects.push(path);
+      }
     } else {
       const unit = w / 1000, spot = (px, py) => at(x + px * unit, y + py * unit);
       for (const stroke of stamp.strokes) {
@@ -1021,6 +1037,10 @@ const handlers = {
       const [l, t, r, b] = [f(0), f(1), f(2), f(3)], [x1, y1] = seen(l, t), [x2, y2] = seen(r, b);
       const stamp = { ...about, name: nameOf(m, annot), x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
       if (about.kind === 'text') stamp.size *= stamp.h / about.h; // another program may have resized it
+      if (about.kind === 'shape') {
+        const larger = Math.sqrt((stamp.w * stamp.h) / (about.w * about.h));
+        if (Math.abs(larger - 1) > 0.02) stamp.pen *= larger;
+      }
       if (about.kind === 'picture' && !(stamp.image = stampImage(m, d, page, annot))) return;
       if (!stamp.name || names.has(stamp.name)) { // copied by another program, perhaps
         stamp.name = `pdf-view-${crypto.randomUUID()}`;
@@ -1035,17 +1055,19 @@ const handlers = {
   },
 
   // Adds something to a page, in place of what has the same name. Without `stamp`, it only
-  // takes that away. Returns { alsoOn }, the other pages that changed because they share one
-  // list of what's on them with this one.
+  // takes that away. Returns { alsoOn, isMoved }: the other pages that changed because they
+  // share one list of what's on them with this one, and whether it kept its place among the
+  // others. If not, it now lies on top.
   setStamp(m, { id, index, name, stamp }) {
     const d = docs.get(id);
     if (!d) return { result: {} };
     const page = m.FPDF_LoadPage(d.doc, index);
     if (!page) throw new Error('This page could not be loaded.');
     d.sharing ??= new Map();
+    let isMoved;
     try {
       const older = [];
-      let isMoved = false;
+      isMoved = false;
       eachStamp(m, page, (annot, about, i) => {
         if (nameOf(m, annot) !== name) return;
         if (stamp && !isMoved && d.sharing.has(index) && moveStamp(m, page, annot, about, stamp)) isMoved = true; else older.push(i);
@@ -1065,7 +1087,7 @@ const handlers = {
       d.edited = true;
       if (older.length) d.leftovers = true;
     } finally { m.FPDF_ClosePage(page); }
-    return { result: { alsoOn: d.sharing.get(index) } };
+    return { result: { alsoOn: d.sharing.get(index), isMoved } };
   },
 
   // Making a new PDF happens in a worker of its own: `append` once for each file, then

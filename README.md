@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text and signatures, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text, shapes and signatures, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -22,7 +22,7 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Password-protected files | Working |
 | Phones: layout, touch, opening shared files | Working |
 | Fill in forms and save them | Working |
-| Add text and signatures to any page | Working |
+| Add text, shapes and signatures to any page | Working |
 
 Changing the text a PDF already has, comments and OCR are deliberately left out.
 
@@ -59,7 +59,7 @@ The tabs show file names. The title of the window, or of the browser tab, is the
 |---|---|
 | `Ctrl+O` | Open files |
 | `Ctrl+P` | Print |
-| `Ctrl+T` | Add text or a signature |
+| `Ctrl+T` | Add text, shapes or a signature |
 | `Ctrl+Z` / `Ctrl+Y`, while adding | Undo / redo |
 | Arrow keys, on something you added | Move it a little, or more with `Shift` |
 | `Ctrl+S` | Save what you filled in or added |
@@ -87,7 +87,7 @@ Pages fill the width of the screen. Buttons that don't fit in the toolbar are in
 - **Zoom:** pinch with two fingers, or tap twice to zoom in and out again.
 - **Select text:** hold a finger on a word, then drag the blue dots to select more. **Copy** and **Select all** appear beside it.
 - **Forms:** tap a field to type in it. The page zooms in, and **Next** on the keyboard goes to the next field. Saving puts a copy in the phone's downloads.
-- **Text and signatures:** **⋮ > Add text or signature**. Tap to place text, drag things with a finger, and sign with your finger.
+- **Text, shapes and signatures:** **⋮ > Add text, shapes or signature**. Tap to place text, draw shapes, drag things and sign with your finger. While you draw a shape, scroll with two fingers. Android has its own serif and monospace letters, so a line can become a little shorter or longer once you tap **Done**.
 - **Contents:** the list lies over the page, and closes once you pick a section or press Back.
 - **Share:** **⋮ > Share** sends the file to another app.
 - **Print:** Android prints from its sharing window. Pick the paper size in PDF View, then choose **Print** there.
@@ -115,15 +115,16 @@ Press `Ctrl+S` or click the disk to save. The first time, you can save it in the
 
 This only works for PDFs that have real form fields. For a form that is just a scan or a printout, add text and ticks yourself, as below.
 
-### Add text and signatures
+### Add text, shapes and signatures
 
 Press `Ctrl+T` or click the pencil. A bar opens under the toolbar:
 
 - **Text:** click on the page and type. `Enter` starts a new line.
 - **Tick:** click where the tick goes.
+- **Rectangle, oval and arrow:** drag from one corner to the other, or from the arrow's tail to its tip. Hold `Shift` for a square, a circle or a neat angle. You can still click and type inside a rectangle or an oval.
 - **Signature:** draw one with the mouse, a pen or a finger, or use a photo of your signature on white paper. PDF View takes out the paper and leaves the ink.
 
-Drag something to move it, and click text again to change it. The dot at the corner of a signature changes its size. **Size** and **Color** change what is selected, and otherwise what you add next. Click **Done** when you are ready.
+Drag something to move it, and click text again to change it. The dot at the corner of a shape or a signature changes its size, and an arrow has one at each end. Color, **Font** (sans serif, serif or monospace), **Size** and **Line** (how thick) change what is selected, and otherwise what you add next. Click **Done** when you are ready.
 
 Save as you would a form. The page itself isn't changed, because what you add lies on top of it, as a stamp does. So you can open the file in PDF View again later, and move, change or remove it. Printing, extracting, merging and sharing include it.
 
@@ -243,7 +244,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads page lists such as `1,3,6-8` |
 | `app/forms.js` | The boxes that lie over a form's fields |
-| `app/add.js`, `app/stamps.js` | Adding text, ticks and signatures |
+| `app/add.js`, `app/stamps.js` | Adding text, ticks, shapes and signatures |
 | `app/signature.js` | The signature window, and taking ink from a photo |
 | `app/pdf-extras.js` | Keeps layers, links and comments when pages are copied, and tidies up filled-in forms |
 | `app/pdf-writer.js` | Writes the clean copy as a PDF |

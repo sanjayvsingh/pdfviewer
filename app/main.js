@@ -1700,7 +1700,7 @@ function enlargeField(el, d) {
   if (at.top < box.top || at.bottom > box.top + s.clientHeight * 0.4) s.scrollTop += at.top - box.top - s.clientHeight * 0.2;
 }
 
-// ---------- adding text and signatures ----------
+// ---------- adding text, shapes and signatures ----------
 const adding = makeAdding({
   $, view, engine, notice, setChanged, refresh, visiblePage, goToPage, watchBack, showBars, current: () => active,
   sizeOf: (d, i) => [d.sizes[i * 2], d.sizes[i * 2 + 1]], enlarge: (el, d) => { if (isTouch) enlargeField(el, d); },
@@ -2296,7 +2296,7 @@ addEventListener('keydown', (e) => {
     if (e.key === 'F3') {
       e.preventDefault();
       if ($('find-bar').hidden || !$('find-text').value) openFind(); else stepFind(e.shiftKey ? -1 : 1);
-    } else if (e.key === 'Escape' && !$('more-menu').matches(':popover-open') && !Object.keys(watchers).some((name) => name !== 'save')) {
+    } else if (e.key === 'Escape' && !document.querySelector(':popover-open') && !Object.keys(watchers).some((name) => name !== 'save')) {
       if (active?.selection) e.preventDefault(); // or `watchers.save` would ask about saving
       if (contentsOpen && isNarrow.matches) $('contents-close').click();
       else if (!$('find-bar').hidden) closeFind(); else if (active?.adding) adding.close(); else if (active) setSelection(active, null);
