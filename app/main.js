@@ -709,6 +709,8 @@ function target(d, i) {
   return { w, h, options, key };
 }
 
+const distance = (d, i, y) => Math.max(d.tops[i] - y, y - d.tops[i] - pageH(d, i), 0);
+
 async function pump() {
   if (drawing || settleTimer) return;
   drawing = true;
@@ -720,17 +722,24 @@ async function pump() {
       let best = -1, bestDist = Infinity;
       for (const [i, p] of d.mounted) {
         if (p.key === target(d, i).key || p.failed) continue;
-        const dist = Math.max(d.tops[i] - middle, middle - d.tops[i] - pageH(d, i), 0);
+        const dist = distance(d, i, middle);
         if (dist < bestDist) { best = i; bestDist = dist; }
       }
       if (best < 0) {
         for (const i of d.mounted.keys()) {
           if (d.isForm) loadFields(d, i);
           if (d.adding) adding.load(d, i);
-          loadLinks(d, i);
-          loadText(d, i); // for selecting, once the drawing is done
         }
-        break;
+        // Links, and text for selecting, a page at a time, so a page to draw never waits long.
+        let next = null, nextDist = Infinity;
+        for (const [i, p] of d.mounted) {
+          if (p.linkJob && p.textJob) continue;
+          const dist = distance(d, i, middle);
+          if (dist < nextDist) { next = i; nextDist = dist; }
+        }
+        if (next === null) break;
+        await Promise.all([loadLinks(d, next), loadText(d, next)]);
+        continue;
       }
       const p = d.mounted.get(best);
       const t = target(d, best), stored = p.div.querySelectorAll('.stored');

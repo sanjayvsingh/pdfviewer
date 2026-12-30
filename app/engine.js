@@ -50,9 +50,19 @@ const leadsTo = (d, place) => {
   return at < 0 && object ? d.order.findIndex((i) => d.objects[i] === object) : at;
 };
 let built = null; // the new PDF, in a worker that makes one
+// These are called for every letter, so they skip PDFium's wrapper, which takes longer than
+// they do. It would only turn their 1 or 0 into true or false. Functions that take text need it.
+const OFTEN = [
+  'FPDFText_GetUnicode', 'FPDFText_GetMatrix', 'FPDFText_GetLooseCharBox', 'FPDFText_GetCharBox',
+  'FPDFText_GetTextObject', 'FPDFText_GetFontSize', 'FPDF_PageToDevice',
+];
 const ready = init({
   locateFile: () => new URL('./vendor/pdfium/pdfium.wasm', import.meta.url).href,
-}).then((m) => { m.PDFiumExt_Init(); return m; });
+}).then((m) => {
+  for (const name of OFTEN) m[name] = m.pdfium.wasmExports[name];
+  m.PDFiumExt_Init();
+  return m;
+});
 
 function withText(m, d, index, use) {
   const page = m.FPDF_LoadPage(d.doc, index);

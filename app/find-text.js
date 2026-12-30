@@ -20,13 +20,13 @@ function simplify(code) {
 
 // Returns the simplified text, and for each of its characters the original position.
 export function indexText(codes) {
-  let text = '';
+  let text = '', last = ''; // looking up the last character in the text itself is slow
   const from = [];
   for (let i = 0; i < codes.length; i++) {
     for (const c of simplify(codes[i])) {
-      const last = text[text.length - 1];
       if (c === ' ' && (last === ' ' || last === BREAK || !text)) continue;
       text += c;
+      last = c;
       for (let k = 0; k < c.length; k++) from.push(i);
     }
   }
