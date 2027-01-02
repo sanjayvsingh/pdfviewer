@@ -2326,7 +2326,11 @@ function checkPaper() {
 }
 $('print-form').onchange = checkPaper;
 $('print-cancel').onclick = () => $('print-dialog').close();
-$('print-dialog').onclose = () => { if (printJob) printJob.cancelled = true; };
+$('print-dialog').onclose = () => {
+  if (!printJob) return;
+  printJob.cancelled = true;
+  printJob.stop();
+};
 
 $('print-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -2336,7 +2340,7 @@ $('print-form').onsubmit = async (e) => {
   localStorage.setItem('paper', paper);
   $('print-go').disabled = true;
   $('print-go').textContent = 'Preparing…';
-  const job = printJob = { cancelled: false };
+  const job = printJob = { cancelled: false, stop: () => {} };
   try {
     // Not read from the disk again: it may have changed since, and this is what's on screen.
     const { buffer, password } = doc.clean
@@ -2344,7 +2348,14 @@ $('print-form').onsubmit = async (e) => {
       : await fileOf(doc.id);
     if (job.cancelled) return;
     const file = new Blob([buffer]);
-    const copy = await engine('layout', { buffer, password, paper: PAPERS[paper], mode }, [buffer]);
+    // This is done in a second engine with its own memory, as some damaged files crash it, and the
+    // open files may have changes that aren't saved. After an update, a new one may not suit
+    // this older window.
+    const { call, stop } = updated ? { call: engine, stop: job.stop } : startEngine((err, calls) => { for (const c of calls.values()) c.reject(err); });
+    job.stop = stop;
+    const copy = await call('layout', { buffer, password, paper: PAPERS[paper], mode }, [buffer]).catch((err) => {
+      throw /out of bounds|unreachable/.test(err.message) ? new Error('this file is damaged in a way that PDF View can\'t put right.') : err;
+    });
     if (job.cancelled) return;
     $('print-dialog').close();
     if (isAndroid) share(doc.name, copy ?? file); else sendToPrinter(new Blob([copy ?? file], { type: 'application/pdf' }));
@@ -2352,7 +2363,7 @@ $('print-form').onsubmit = async (e) => {
     if (job.cancelled) return;
     $('print-dialog').close();
     notice(`Could not print: ${err.message}`);
-  }
+  } finally { job.stop(); }
 };
 
 // ---------- sharing: also how Android prints ----------

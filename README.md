@@ -260,6 +260,7 @@ Open PDF View, click the **⋮** menu in its title bar, and choose **Uninstall P
 
 - PDFs are read and drawn on your computer or phone.
 - Once the offline copy is made, on the first visit, a content security policy blocks the app from connecting to any other site.
+- Scripts inside a PDF never run, also not while printing, when the browser's own viewer gets the file. A field that a script works out isn't updated by that.
 - There is no tracking, account or telemetry.
 - The app comes from GitHub Pages, so GitHub sees that a computer looked for an update, as with any website. It sees nothing about your files.
 - On Android, files you share to PDF View are caught by the offline copy and stay on the phone. If you clear the site's data in Chrome, that copy is gone, so open PDF View once before you share a file to it again. Otherwise Android sends the file to the website, which rejects it.
@@ -271,6 +272,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 - **Offline:** a service worker copies the whole app into the browser, and the app always loads from that copy.
 - **Updates:** each version has a list of its files and their SHA-256 hashes. Only files that changed are downloaded, and a version is used only if every file matches the list.
 - **Responsive:** PDFium runs in a background thread, so a slow page doesn't freeze the window.
+- **New files and printing:** these are made by a second PDFium with its own memory. If a damaged file crashes it, the files you have open are safe. Only between an update and the next restart does printing use the first one.
 - **Removing backgrounds:** in a digital PDF, each page is drawn with and without its text, and the difference is the text. For the rest, and for scans, the most common shade around each spot is taken as the background, and only what stands out from it is kept.
 - **Straightening:** every dark spot that could be on a line votes for the lines it could be on, and the ones with the most votes win. How their slopes change over the page gives its perspective, which is then undone.
 - **Light on memory:** only the pages near the visible area are drawn. The file itself is held in memory while its tab is open.

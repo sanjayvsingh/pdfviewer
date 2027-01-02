@@ -25,6 +25,15 @@ r=await print('fit','Letter');ok('no warning when fitting',r.warn==='',r.warn);c
 [[792,612,300,200],[612,792,300,400],[792,612,500,300],[612,792,612,792],[612,792,1000,1400]].forEach(([W,H,w,h],i)=>{const s=Math.min((W-M)/w,(H-M)/h);ok('fitted and centred: '+names[i],near(r.out[i],W,H,w*s,h*s),r.out[i])});
 await drop('form');r=await print('centre','A4');ok('form text survives, on A4',r.out[0].W===842&&r.out[0].w>40,r.out[0]);
 await drop('text 3 pages');r=await print('centre','Letter');ok('matching pages are sent unchanged',await pg.ev('window.__len')===(await import('node:fs')).statSync('pdfs/text 3 pages.pdf').size);
+// A file's own scripts don't run in the browser's viewer, which prints.
+const dialogs=[];b.subs.push(m=>{if(m.method==='Page.javascriptDialogOpening')dialogs.push(m.params.message)});
+const inCopy=()=>pg.ev(`(async()=>new TextDecoder('latin1').decode(await(await fetch(${$('print-frame')}.src)).arrayBuffer()))()`);
+for(const [f,paper] of [['script open','Letter'],['script hidden','Letter'],['script open','A4']]){await drop(f);r=await print('centre',paper);await sleep(700);const t=await inCopy();ok(`no scripts when printing: ${f}, ${paper}`,!dialogs.length&&!t.includes('/S/JavaScript')&&!t.includes('obj\r\n/JavaScript')&&t.includes('/XavaScript')&&(paper==='A4'||t.includes('example.com/Web/JavaScript)'))&&r.count===1&&r.out[0].w>100,[dialogs,r.out])}
+// PDFium crashes on this one. The other files have to be safe from that.
+await drop('pattern gone');await pg.ev(`${$('print')}.click()`);await pg.ev(`${$('print-go')}.click()`);await until(()=>pg.ev(`!${$('notice')}.hidden`),8000,'notice');
+ok('a file that crashes PDFium says so',/^Could not print: this file is damaged/.test(await pg.ev(`${$('notice-text')}.textContent`)),await pg.ev(`${$('notice-text')}.textContent`));
+await drop('script link');await print('centre','Letter');ok('a link with that word is sent unchanged',await pg.ev('window.__len')===(await import('node:fs')).statSync('pdfs/script link.pdf').size);
+await drop('small');r=await print('centre','Letter');ok('and others still print',r.count===1&&r.out[0].w>100,r);
 await drop('long 1000 pages');r=await print('fit','A4');ok('1000 pages fitted',r.count===1000,r.count);console.log('C time for 1000 pages:',r.ms,'ms');
 await pg.ev(`${$('about')}.click()`);await sleep(200);console.log('C about:',await pg.ev(`${$('about-dialog')}.innerText.replace(/\\n+/g,' | ')`));await shot('about');
 await pg.s('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});await sleep(200);await shot('about-dark');

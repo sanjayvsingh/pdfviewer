@@ -338,6 +338,34 @@ function lookFor(word) {
   return look;
 }
 
+// The browser's own viewer, which prints, runs the scripts in a file. They could show messages,
+// or change what is in a form just before it's printed. So this writes the document with that
+// type of action renamed to one nobody knows, and returns whether there were any. PDFium writes
+// the type in one of two ways, however it was in the file: after its key, or as an object of its
+// own. The word can also be in a text or an address, and that stays.
+const SCRIPT = Uint8Array.from('/JavaScript', (c) => c.charCodeAt(0));
+function writeSilent(m, doc, use) {
+  const HELD = 32; // bytes that wait for the next piece, as the word can be split between two
+  let held = new Uint8Array(0), found = false;
+  const silence = (bytes) => {
+    for (let at = bytes.indexOf(SCRIPT[0]); at >= 0; at = bytes.indexOf(SCRIPT[0], at + 1)) {
+      if (!SCRIPT.every((c, i) => bytes[at + i] === c)) continue;
+      const before = String.fromCharCode(...bytes.subarray(Math.max(0, at - 8), at)), after = bytes[at + SCRIPT.length];
+      if (after === undefined || !/\/S\s*$|\bobj\s*$/.test(before) || /[^\s<>[\](){}/%]/.test(String.fromCharCode(after))) continue;
+      bytes[at + 1] = 88; // X
+      found = true;
+    }
+  };
+  writeFile(m, doc, (c) => {
+    const bytes = join([held, c]), end = Math.max(0, bytes.length - HELD);
+    silence(bytes);
+    use(bytes.subarray(0, end));
+    held = bytes.slice(end);
+  });
+  use(held);
+  return found;
+}
+
 function hasLayers(m, d, bytes) {
   const plain = lookFor(LAYERS), packed = lookFor('/ObjStm');
   plain(bytes);
@@ -741,15 +769,16 @@ function drawGray(m, d, page, W, H) {
   } finally { m.FPDFBitmap_Destroy(bitmap); }
 }
 
-// The page as an RGBA image, without what was added to it.
-function drawColor(m, page, W, H) {
+// Draws the page without what was added to it, and calls `use` with the RGBA image, which can be
+// large. It's still in PDFium's memory, so `use` can't ask PDFium for anything.
+function drawColor(m, page, W, H, use) {
   const bitmap = m.FPDFBitmap_CreateEx(W, H, FORMAT_BGRA, 0, 0);
   if (!bitmap) throw new Error('Not enough memory to straighten this page.');
   try {
     m.FPDFBitmap_FillRect(bitmap, 0, 0, W, H, 0xffffffff);
     m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, W, H, 0, 0x10); // RGBA byte order
     const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0;
-    return m.pdfium.HEAPU8.slice(start, start + W * H * 4);
+    return use(m.pdfium.HEAPU8.subarray(start, start + W * H * 4));
   } finally { m.FPDFBitmap_Destroy(bitmap); }
 }
 
@@ -882,7 +911,7 @@ function drawStraight(m, page, { density }, found, lw, lh) {
   const width = (found.width * pw) / lw, height = (found.height * ph) / lh;
   const [w, h] = [width, height].map((v) => Math.max(1, Math.round(v * Math.min(density, most))));
   const toOld = multiply(scale(W / lw, H / lh), multiply(found.toOld, scale(found.width / w, found.height / h)));
-  return { pixels: warp(drawColor(m, page, W, H), W, H, toOld, w, h), w, h, width, height };
+  return { pixels: drawColor(m, page, W, H, (image) => warp(image, W, H, toOld, w, h)), w, h, width, height };
 }
 
 // Returns what turns places on a page, in its own units, into places on the straight one.
@@ -1017,13 +1046,14 @@ const handlers = {
   },
 
   // Returns a copy whose pages are all the paper's size, with the original pages
-  // centred on them. Returns null if every page already fits exactly. A file with a
+  // centred on them, and without scripts. Returns null if nothing has to change. A file with a
   // password is always copied, or the browser would ask for it before printing.
   layout(m, { buffer, password, paper, mode }) {
     const heap = m.pdfium.wasmExports;
     const num = (ptr, i) => m.pdfium.getValue(ptr + i * 4, 'float');
     const put = (ptr, values) => values.forEach((v, i) => m.pdfium.setValue(ptr + i * 4, v, 'float'));
-    const d = openFile(m, buffer, password), { doc } = d, isForm = d.form && m.FPDF_GetFormType(doc) > 0;
+    let d = openFile(m, buffer, password);
+    const { doc } = d, isForm = d.form && m.FPDF_GetFormType(doc) > 0;
     const matrix = heap.malloc(24), box = heap.malloc(16);
     try {
       let changed = d.password !== null;
@@ -1057,12 +1087,32 @@ const handlers = {
         }
         m.FPDF_ClosePage(page);
       }
-      if (!changed) return { result: null };
+      if (!changed) {
+        // Drawing the form has changed it a little, so this starts again from the file.
+        closeFile(m, d);
+        d = null;
+        let hasScripts;
+        try {
+          d = openFile(m, buffer, password);
+          hasScripts = writeSilent(m, d.doc, () => {});
+        } catch (e) {
+          // Damaged or too large to write anew. It can go as it is if nothing in it looks like a
+          // script, or is packed so that it can't be told.
+          d = null; // closing it could fail too, and this engine is only for printing
+          for (const word of ['/JavaScript', '/ObjStm']) {
+            const look = lookFor(word);
+            look(new Uint8Array(buffer));
+            if (look.found) throw e;
+          }
+          return { result: null };
+        }
+        if (!hasScripts) return { result: null };
+      }
       const chunks = [];
-      writeFile(m, doc, (c) => chunks.push(c.slice()));
+      writeSilent(m, d.doc, (c) => chunks.push(c));
       return { result: new Blob(chunks) };
     } finally {
-      closeFile(m, d);
+      if (d) closeFile(m, d);
       heap.free(matrix);
       heap.free(box);
     }

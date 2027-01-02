@@ -4,7 +4,7 @@
 // takes more than turning the page, so it's put in perspective again, as if seen from above.
 
 const STEEPEST = 0.3; // the slope of a line, about 17 degrees
-const MOST_LINES = 100, MOST_POINTS = 120000;
+const MOST_LINES = 100, MOST_POINTS = 120000, BLOCK = 8; // blocks of 256
 const SHORTEST = 0.3; // of a line, as a part of the page's width
 const SAME = 0.008; // how much the slopes of lines may differ from how the page lies
 const FEWEST = 4; // lines that agree, before they're believed
@@ -35,26 +35,54 @@ function findPoints(g, W, H) {
 
 // The straight lines that go across, from top to bottom. Each has its height `at` the middle
 // of the page, its slope, and where it starts and ends. Every point votes for all lines
-// through it. The line with the most votes is taken out, and then the next.
+// through it. The line with the most votes is taken out, and then the next. Most of the time
+// would go to looking through all votes and all points again for each line. So votes are kept in
+// blocks with the most in each, which only go down, and points by their row, as they are found.
 function findLines(g, W, H) {
   const { xs, ys } = findPoints(g, W, H), n = xs.length, isLeft = new Uint8Array(n).fill(1);
   const most = Math.round(W * STEEPEST), tall = H + 2 * most, votes = new Int32Array((2 * most + 1) * tall);
+  const tops = new Int32Array((votes.length >> BLOCK) + 1), isStale = new Uint8Array(tops.length);
   const vote = (i, by) => {
     const along = xs[i] / W - 0.5, y = ys[i] + most + 0.5;
     for (let s = -most, row = 0; s <= most; s++, row += tall) votes[row + ((y - s * along) | 0)] += by;
   };
+  // Counts the most votes in a block: in one place together with the one before it.
+  const count = (block) => {
+    let top = 0;
+    for (let q = Math.max(1, block << BLOCK), end = Math.min(votes.length, (block + 1) << BLOCK); q < end; q++) top = Math.max(top, votes[q] + votes[q - 1]);
+    tops[block] = top;
+    isStale[block] = 0;
+  };
+  const findBest = () => {
+    let top = 0, block = 0;
+    for (let b = 0; b < tops.length; b++) {
+      if (tops[b] > top && isStale[b]) count(b);
+      if (tops[b] > top) { top = tops[b]; block = b; }
+    }
+    let best = Math.max(1, block << BLOCK);
+    while (top && votes[best] + votes[best - 1] !== top) best++;
+    return [top, best];
+  };
   for (let i = 0; i < n; i++) vote(i, 1);
+  for (let b = 0; b < tops.length; b++) count(b);
+  const firstIn = new Int32Array(H + 1); // the first point in each row, or after it
+  for (let y = 0, i = 0; y <= H; y++) { while (i < n && ys[i] < y) i++; firstIn[y] = i; }
+  // The points that can be this close to a line, from one to another.
+  const near = (at, slope, reach) => {
+    const far = Math.abs(slope) * (W / 2) + reach, row = (y) => firstIn[Math.max(0, Math.min(H, y))];
+    return [row(Math.floor(at - far)), row(Math.ceil(at + far) + 1)];
+  };
   const lines = [], gap = W * 0.03;
   for (let tries = 0; tries < MOST_LINES; tries++) {
-    let top = 0, best = 0;
-    for (let q = 1; q < votes.length; q++) if (votes[q] + votes[q - 1] > top) { top = votes[q] + votes[q - 1]; best = q; }
+    const [top, best] = findBest();
     if (top < SHORTEST * W) break;
     let slope = (Math.floor(best / tall) - most) / W, at = (best % tall) - most - 0.5;
     const seen = new Uint8Array(W);
     for (const reach of [3, 2, 1.5, 1.5]) {
       let c = 0, x1 = 0, x2 = 0, y1 = 0, xy = 0;
+      const [first, end] = near(at, slope, reach);
       seen.fill(0);
-      for (let i = 0; i < n; i++) {
+      for (let i = first; i < end; i++) {
         const x = xs[i] - W / 2;
         if (!isLeft[i] || Math.abs(ys[i] - at - slope * x) > reach) continue;
         seen[xs[i]] = 1;
@@ -65,7 +93,13 @@ function findLines(g, W, H) {
       at = (y1 * x2 - xy * x1) / d;
       slope = (c * xy - x1 * y1) / d;
     }
-    for (let i = 0; i < n; i++) if (isLeft[i] && Math.abs(ys[i] - at - slope * (xs[i] - W / 2)) <= 3) { isLeft[i] = 0; vote(i, -1); }
+    const [first, end] = near(at, slope, 3);
+    for (let i = first; i < end; i++) if (isLeft[i] && Math.abs(ys[i] - at - slope * (xs[i] - W / 2)) <= 3) { isLeft[i] = 0; vote(i, -1); }
+    // Its points were this far from its middle, for each slope.
+    for (let s = -most, row = 0; s <= most; s++, row += tall) {
+      const far = Math.abs(slope * W - s) / 2 + 5, q = row + at + most;
+      for (let block = Math.max(0, q - far) >> BLOCK, end = Math.min(votes.length, q + far) >> BLOCK; block <= end; block++) isStale[block] = 1;
+    }
     // Its longest stretch without a large gap.
     let from = 0, to = 0, start = 0, last = -Infinity, count = 0;
     for (let x = 0; x < W; x++) {
@@ -331,9 +365,11 @@ export function warp(data, W, H, toOld, w, h, channels = 4) {
       if (px < -0.5 || py < -0.5 || px > W - 0.5 || py > H - 0.5) { for (let n = 0; n < colors; n++) out[q + n] = paper[n]; continue; }
       const x0 = Math.max(0, Math.floor(px)), y0 = Math.max(0, Math.floor(py)), u = Math.max(0, px - x0), v = Math.max(0, py - y0);
       const p = (y0 * W + x0) * channels, right = x0 < W - 1 ? channels : 0, below = y0 < H - 1 ? W * channels : 0;
-      for (let n = p, to = q; n < p + colors; n++, to++) {
-        out[to] = (data[n] * (1 - u) + data[n + right] * u) * (1 - v) + (data[n + below] * (1 - u) + data[n + below + right] * u) * v;
-      }
+      const s = 1 - u, t = 1 - v;
+      out[q] = (data[p] * s + data[p + right] * u) * t + (data[p + below] * s + data[p + below + right] * u) * v;
+      if (colors === 1) continue;
+      out[q + 1] = (data[p + 1] * s + data[p + right + 1] * u) * t + (data[p + below + 1] * s + data[p + below + right + 1] * u) * v;
+      out[q + 2] = (data[p + 2] * s + data[p + right + 2] * u) * t + (data[p + below + 2] * s + data[p + below + right + 2] * u) * v;
     }
   }
   return out;

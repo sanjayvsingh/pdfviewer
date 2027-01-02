@@ -1,7 +1,7 @@
 // Engine: arranging pages of unusual files. `full` for when memory is.
 const LIB=import.meta.dirname+'/lib/';
 import {readFileSync,writeFileSync,cpSync} from 'node:fs';import {execFileSync} from 'node:child_process';
-const isFull=process.argv[2]==='full';if(isFull){cpSync(import.meta.dirname+'/../app','engine-full',{recursive:true});const s=readFileSync('engine-full/engine.js','utf8'),a='again = openFile(';if(!s.includes(a))throw new Error('engine.js has changed');writeFileSync('engine-full/engine.js',s.replace(a,"again = (() => { throw new Error('no room') })() ?? openFile("));process.env.ENGINE=process.cwd()+'/engine-full/engine.js'}
+const isFull=process.argv[2]==='full';if(isFull){cpSync(import.meta.dirname+'/../app','engine-full',{recursive:true});const s=readFileSync('engine-full/engine.js','utf8'),a='again = openFile(';if(!s.includes(a))throw new Error('engine.js has changed');const w='hasScripts = writeSilent(';if(!s.includes(w))throw new Error('engine.js has changed');writeFileSync('engine-full/engine.js',s.replace(a,"again = (() => { throw new Error('no room') })() ?? openFile(").replace(w,"hasScripts = (() => { throw new Error('no room') })() ?? writeSilent("));process.env.ENGINE=process.cwd()+'/engine-full/engine.js'}
 const {call}=await import('./lib/engine.mjs');let bad=0,id=0;const ok=(n,v,x='')=>{if(!v)bad++;console.log('RV',v?'PASS':'FAIL',n,v?'':JSON.stringify(x)?.slice(0,900))};
 const open=async(f,password)=>{const b=typeof f==='string'?readFileSync(`pdfs/${f}.pdf`):Buffer.from(f),me=++id;const o=await call('open',{id:me,password,buffer:b.buffer.slice(b.byteOffset,b.byteOffset+b.length)});return{id:me,...o}};
 const arrange=(d,order,turns=Array(d.count).fill(0))=>call('arrange',{id:d.id,order,turns}),bytes=async d=>(await call('bytes',{id:d.id})).buffer;
@@ -20,6 +20,8 @@ let d,r,l,s;
 if(isFull){
  d=await open('org plain');await arrange(d,[6,5,4,3,2,1,0]);r=read(await bytes(d),'rvn');ok('no room for two: reordering still saves',T(r)==='7654321'&&!r.repaired,r);
  await arrange(d,[6,5,4]);let e='';try{await bytes(d)}catch(x){e=x.message}ok('but not when pages were deleted',/room/.test(e),e);
+ const lay=f=>{const b=readFileSync(`pdfs/${f}.pdf`);return call('layout',{buffer:b.buffer.slice(b.byteOffset,b.byteOffset+b.length),password:null,paper:[612,792],mode:'centre'}).catch(x=>x.message)};
+ ok('printing a file without scripts that can\'t be written',await lay('text 3 pages')===null);ok('but not with scripts, or if it can\'t be told',/room/.test(await lay('script open'))&&/room/.test(await lay('script hidden')));
 }else{
  const flat=b=>b.flatMap(x=>[x.page,...flat(x.items??x.children??[])]);
  for(const [order,want] of [[[0,2,3],1],[[3,2,1,0],1],[[0,1,3],undefined]]){d=await open('rv numbers');await arrange(d,order);const e=await open(await bytes(d));l=(await call('links',{id:e.id,index:order.indexOf(0)})).map(x=>x.page);const m=await call('bookmarks',{id:e.id}),raw=execFileSync('py',['-I','-c',`import sys,pypdf

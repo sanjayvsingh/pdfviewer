@@ -18,9 +18,11 @@ function codes(lengths) {
 const FIXED = codes(Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8)));
 const FIXED_BACK = codes(Array(30).fill(5));
 
+const MOST = 5e8; // bytes, about as much as can be read as text. A small file can unpack to far more
+
 export function inflate(data) {
   if ((data[0] & 15) !== 8 || ((data[0] << 8) | data[1]) % 31 || data[1] & 32) throw new Error('not packed with zlib');
-  let at = 2, held = 0, count = 0, out = new Uint8Array(Math.max(1024, data.length * 4)), size = 0;
+  let at = 2, held = 0, count = 0, out = new Uint8Array(Math.max(1024, Math.min(MOST, data.length * 4))), size = 0;
   const bits = (n) => {
     while (count < n) {
       if (at >= data.length) throw new Error('cut short');
@@ -45,6 +47,7 @@ export function inflate(data) {
   };
   const room = (n) => {
     if (size + n <= out.length) return;
+    if (size + n > MOST) throw new Error('too large');
     const more = new Uint8Array(Math.max(out.length * 2, size + n));
     more.set(out);
     out = more;
