@@ -98,8 +98,9 @@ dialog small { display: block; margin-top: 2px; color: var(--muted); font-size: 
   #add-hint { visibility: hidden; }
   #pages-hint { order: 1; flex-basis: 100%; }
   #pages-undo { margin-left: auto; }
+  #pages-bar .icon-btn { width: min(44px, (100vw - 96px) / 7); }
 }
-@media (max-width: 340px) { #pages-bar .icon-btn { width: 40px; } #pages-bar #pages-done { padding-inline: 8px; } }
+@media (max-width: 340px) { #pages-bar .icon-btn { width: calc((100vw - 80px) / 7); } #pages-bar #pages-done { padding-inline: 8px; } }
 #add-bar button:not(.icon-btn) { border-color: var(--line); }
 #add-bar :not(.icon-btn)[aria-pressed="true"], #add-bar :not(.icon-btn)[aria-pressed="true"]:is(:hover, :active):enabled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 #clean-save, #clean-cancel { border-color: var(--line); }

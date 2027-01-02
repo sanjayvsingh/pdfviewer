@@ -19,7 +19,7 @@ const parts = (...list) => list.map(String);
 // The slow ones come first, so that nothing is left to wait for at the end.
 const TESTS = [
   ['phone', both], ['contents', both], ['extract-merge', chrome, parts(1, 2, 3, 5, 6)], ['adding', both, parts(1, 2, 3, 4, 5)],
-  ['pages', both, parts(1, 2, 3, 4)], ['forms', both, parts(1, 2, 3, 4)], ['passwords', chrome], ['phone-share', chrome],
+  ['pages', both, parts(1, 2, 3, 4)], ['straighten', both, parts(1, 2, 3)], ['forms', both, parts(1, 2, 3, 4)], ['passwords', chrome], ['phone-share', chrome],
   ['select', chrome, parts(1, 2)], ['pages-phone', chrome], ['adding-phone', chrome], ['adding-shared', chrome], ['forms-phone', chrome],
   ['forms-shared', chrome], ['passwords-asking', chrome], ['passwords-in-place', chrome], ['open', chrome, ['A', 'B']], ['tabs', chrome],
   ['print', chrome], ['background', chrome], ['find', chrome], ['firefox', ['firefox']],

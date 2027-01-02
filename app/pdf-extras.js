@@ -239,8 +239,10 @@ const HANDED_DOWN = ['/Resources', '/MediaBox', '/CropBox', '/Rotate'];
 // object numbers. PDFium can move pages too, but they lose what they have from the group they
 // are in, such as their size and fonts. What was on the other pages is replaced with nothing,
 // and so are form fields and descriptions of what was there. It's gone once the file is written
-// again. `plain` gives the file without a password, if it has one.
-export function arrangePages(bytes, all, pages, plain) {
+// again. `plain` gives the file without a password, if it has one. `swaps` has pages that get
+// what another one has, which isn't kept itself, as [number, { from, place, height }]. `place` turns
+// places on the old page into places on the other, which is that high. Page labels only stay with `keepLabels`.
+export function arrangePages(bytes, all, pages, plain, { swaps = new Map(), keepLabels = false } = {}) {
   const file = open(bytes), changed = new Map(), gone = new Set(), kept = new Set(pages);
   // Objects as they will be. One that was changed is read only once.
   const read = new Map();
@@ -265,6 +267,21 @@ export function arrangePages(bytes, all, pages, plain) {
     }
     return {};
   };
+  for (const [n, { from }] of swaps) {
+    const page = follow({ ref: n });
+    const things = follow(holder(n, '/Resources').at?.get('/Resources')); // what it showed can be listed for others too
+    if (things instanceof Map) for (const kind of KINDS) shared.add(follow(things.get(kind)));
+    for (const key of ['/Group', '/Thumb', '/ArtBox', '/BleedBox', '/TrimBox']) page.delete(key);
+    page.set('/Rotate', '0');
+    for (const key of ['/Contents', '/Annots', ...HANDED_DOWN]) {
+      const { at } = holder(from, key);
+      if (at) page.set(key, at.get(key)); else if (key !== '/Rotate') page.delete(key);
+    }
+    for (const item of list(page.get('/Annots'))) {
+      follow(item)?.set?.('/P', { ref: n });
+      if (item.ref !== undefined) change(item.ref);
+    }
+  }
   for (const n of all) {
     if (kept.has(n)) continue;
     const things = follow(holder(n, '/Resources').at?.get('/Resources'));
@@ -310,11 +327,21 @@ export function arrangePages(bytes, all, pages, plain) {
       } catch { /* it can't be told what the other pages need, so they keep everything */ }
     }
   }
-  // Places given as the number of a page.
+  const settled = new Set(); // as several things can share one
+  // Places given as the number of a page, or on a page that looks different now.
   const place = (value, owner, deep = 0) => {
     const v = follow(value), save = () => (value?.ref !== undefined ? change(value.ref) : owner());
     if (Array.isArray(v) && /^\d+$/.test(v[0])) {
       v[0] = kept.has(all[v[0]]) ? { ref: all[v[0]] } : 'null';
+      save();
+    }
+    const swap = Array.isArray(v) && !settled.has(v) && swaps.get(v[0]?.ref);
+    if (swap) {
+      // Other ways to point than a spot only make sense on the old page, so they lead to the top.
+      const [x, y] = [v[2], v[3]].map((n) => parseFloat(follow(n))), isSpot = follow(v[1]) === '/XYZ' && !Number.isNaN(x + y);
+      const spot = isSpot ? swap.place(x, y).map((n) => String(Math.max(0, Math.round(n)))) : ['0', String(Math.ceil(swap.height))];
+      v.splice(1, v.length, '/XYZ', ...spot, 'null');
+      settled.add(v);
       save();
     } else if (v instanceof Map && deep < 3 && ['/GoTo', undefined].includes(follow(v.get('/S')))) place(v.get('/D'), save, deep + 1);
   };
@@ -351,7 +378,7 @@ export function arrangePages(bytes, all, pages, plain) {
   place(root.get('/OpenAction'), saveRoot);
 
   // These number the pages by where they were.
-  if (root.delete('/PageLabels')) saveRoot();
+  if (!keepLabels && root.delete('/PageLabels')) saveRoot();
   for (const ref of gone) changed.set(ref, blanks.get(ref) ?? 'null');
   return update(file, changed);
 }

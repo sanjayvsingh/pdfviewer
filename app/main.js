@@ -1814,7 +1814,7 @@ function showBars() {
 }
 
 // ---------- organizing pages ----------
-const organizer = makeOrganizer({ $, engine, isTouch, watchBack, visiblePage, setPages, current: () => active,
+const organizer = makeOrganizer({ $, engine, isTouch, watchBack, visiblePage, setPages, notice, current: () => active,
   onOpen: (d) => {
     storeTyped();
     adding.close();
@@ -1846,13 +1846,13 @@ function setPages(d, pages) {
   d.turns ??= Array(d.count).fill(0);
   d.pages = pages;
   d.count = pages.length;
-  d.sizes = new Float32Array(pages.flatMap(({ n, turn }) => {
-    const [w, h] = [d.fileSizes[n * 2], d.fileSizes[n * 2 + 1]];
-    d.turns[n] = turn;
+  d.sizes = new Float32Array(pages.flatMap(({ n, turn, straight }) => {
+    const [w, h] = straight?.size ?? [d.fileSizes[n * 2], d.fileSizes[n * 2 + 1]];
+    d.turns[straight?.place ?? n] = turn;
     return turn % 2 ? [h, w] : [w, h];
   }));
   d.tops = new Float64Array(d.count);
-  engine('arrange', { id: d.id, order: pages.map(({ n }) => n), turns: [...d.turns] }).catch((e) => {
+  engine('arrange', { id: d.id, order: pages.map(({ n, straight }) => straight?.place ?? n), turns: [...d.turns] }).catch((e) => {
     d.failed = e.message;
     notice(`${d.name}: ${e.message}`);
   });

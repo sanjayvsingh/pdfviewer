@@ -1,6 +1,6 @@
 # PDF View
 
-A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text, shapes and signatures, turns, deletes and reorders pages, pulls pages out, joins files together, and stays out of the way.
+A small, fast PDF viewer for Windows, which also works on Android phones. It opens files in tabs, prints them, fills in forms, adds text, shapes and signatures, turns, straightens, deletes and reorders pages, pulls pages out, joins files together, and stays out of the way.
 
 PDF View runs as an installed web app in Chrome or Edge. It has its own window, icon and Start menu entry, works without an internet connection, updates itself, and never sends your files anywhere. There is no EXE, so it also runs on PCs where Smart App Control blocks unsigned programs.
 
@@ -25,6 +25,7 @@ PDF View runs as an installed web app in Chrome or Edge. It has its own window, 
 | Add text, shapes and signatures to any page | Working |
 | Links, to websites and to other pages | Working |
 | Turn, delete and reorder pages | Working |
+| Straighten scanned pages | Working |
 
 Changing the text a PDF already has, comments and OCR are deliberately left out.
 
@@ -151,6 +152,7 @@ You can still select the text of a link by dragging over it. Links that would op
 Press `Ctrl+G` or click the four squares to see all pages at once. Click a page to choose it, `Ctrl`+click to add more, `Shift`+click for a run of pages, or `Ctrl+A` for all.
 
 - **Turn:** the two arrows at the left of the bar turn the chosen pages a quarter.
+- **Straighten:** the page standing on a line, for scans. See below.
 - **Delete:** the trash can, or `Del`.
 - **Reorder:** drag the chosen pages where you want them. The arrows in the bar, or `Alt+←` and `Alt+→`, move them one place.
 - **Undo:** `Ctrl+Z` and `Ctrl+Y` undo and redo, also after you save, for as long as the tab is open.
@@ -163,6 +165,19 @@ The file only changes when you save. Then deleted pages, and form fields that we
 - **Page labels** such as i, ii, iii are dropped when you delete or reorder pages, so other programs count from 1.
 - **Digitally signed files:** other programs will show that they were changed after signing, and deleted pages stay in the file's history.
 - **Passwords** stay on the file. If its author has turned off changing the pages, PDF View asks for the author's password first.
+
+### Straighten scanned pages
+
+A phone's scanner often guesses the corners of the paper wrong, and leaves a page slanted or with lines that fan out. Press `Ctrl+G`, choose the pages (`Ctrl+A` for all), and click **Straighten**. PDF View finds the lines that are ruled or printed on each page and makes them level and square again. It takes about half a second a page.
+
+- **The table** around the paper is taken off, if it is darker than the paper. It has to show on three sides, or be only a thin strip, as a page can have a dark edge of its own. If the paper has both, that edge goes too.
+- **What the scanner cut off** is gone from the file, so it can't be brought back. Corners that were never in the picture get the color of the paper.
+- **Pages without ruled lines** are turned until their lines of text are level. Pages with neither stay as they are, and PDF View says which.
+- **Paper that was bent** gets better, but not perfectly straight.
+- **Going back:** click **Straighten** again, or press `Ctrl+Z`. This works for as long as the tab is open, also after you save.
+- **Straighten first, then add** text, shapes or signatures. Pages that have those, or links, can't be straightened. What you add to a straightened page goes away if you put the page back as it was scanned.
+
+The picture is saved anew as a JPEG at the same resolution. Text that a program recognized in the scan can still be found and copied.
 
 ### Contents
 
@@ -257,6 +272,7 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 - **Updates:** each version has a list of its files and their SHA-256 hashes. Only files that changed are downloaded, and a version is used only if every file matches the list.
 - **Responsive:** PDFium runs in a background thread, so a slow page doesn't freeze the window.
 - **Removing backgrounds:** in a digital PDF, each page is drawn with and without its text, and the difference is the text. For the rest, and for scans, the most common shade around each spot is taken as the background, and only what stands out from it is kept.
+- **Straightening:** every dark spot that could be on a line votes for the lines it could be on, and the ones with the most votes win. How their slopes change over the page gives its perspective, which is then undone.
 - **Light on memory:** only the pages near the visible area are drawn. The file itself is held in memory while its tab is open.
 
 | Path | Purpose |
@@ -273,7 +289,8 @@ PDFs are drawn by [PDFium](https://pdfium.googlesource.com/pdfium/), the engine 
 | `app/select-text.js` | Which text the mouse is on, and what to highlight and copy |
 | `app/page-list.js` | Reads and writes page lists such as `1,3,6-8` |
 | `app/forms.js` | The boxes that lie over a form's fields |
-| `app/pages.js` | The window to turn, delete and reorder pages |
+| `app/pages.js` | The window to turn, straighten, delete and reorder pages |
+| `app/straighten.js` | Finds the lines on a scanned page, and works out how to make them straight |
 | `app/add.js`, `app/stamps.js` | Adding text, ticks, shapes and signatures |
 | `app/signature.js` | The signature window, and taking ink from a photo |
 | `app/inflate.js` | Unpacks the text of pages, to see which pictures they use |

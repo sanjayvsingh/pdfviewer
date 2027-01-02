@@ -1,6 +1,7 @@
 // Runs PDFium in a background thread so the window never freezes.
 import { init } from './vendor/pdfium/index.browser.js';
 import { clean } from './clean.js';
+import { findWarp, warp, move, multiply, scale } from './straighten.js';
 import { indexText, makePattern, findSpans } from './find-text.js';
 import { toText } from './select-text.js';
 import { findHeadings, tidyLevels, roundSize } from './headings.js';
@@ -10,7 +11,7 @@ import { LAYERS, attach, restore, tidyForm, addFilled, arrangePages } from './pd
 const FORMAT_GRAY = 1, FORMAT_BGRA = 4;
 const GRAY_FLAGS = 0x01 | 0x08; // annotations | grayscale
 const ANNOT_LINK = 2, ANNOT_STAMP = 13, ANNOT_POPUP = 16, ANNOT_WIDGET = 20;
-const OBJ_TEXT = 1, OBJ_IMAGE = 3, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
+const OBJ_TEXT = 1, OBJ_PATH = 2, OBJ_IMAGE = 3, OBJ_SHADING = 4, OBJ_FORM = 5, TEXT_INVISIBLE = 3, TEXT_CLIP = 7;
 const MOST_BOOKMARKS = 20000, DEEPEST = 60; // damaged files can go round in circles
 // In the names of fonts. CMB, SFB and SFSX are what TeX calls its bold ones.
 const BOLD_NAME = /[Bb]old|BOLD|Black|Heavy|Demi(?![a-z])|[-,.]Bd|^(?:CMB|CMSSB|SFB|SFSX)/;
@@ -18,6 +19,7 @@ const TAG_TIME = 10000; // ms; reading the tags of every page of a very long fil
 const GO_TO = 1, WEB = 3, MEDIA_BOX = 0, CROP_BOX = 1, FORCE_BOLD = 1 << 18; // action types, page boxes, font flag
 const PRINT_DPI = 600, PHOTO_DPI = 200;
 const MAX_CLEAN_PIXELS = 60e6; // posters are cleaned at a lower resolution
+const LOOK_SIZE = 1400, MAX_SCAN_PIXELS = 30e6, SCAN_QUALITY = 0.9, MOST_DRAWN = 20; // for straightening: pixels to look for lines in, and to draw, and how many shapes a scan can have on it, such as a white background
 const PRINTER_MARGIN = 12.25; // points (4.3 mm): most lasers can't print closer to the edge than this
 const RENDER_FLAGS = 0x01 | 0x10; // annotations | RGBA byte order
 const ERRORS = {
@@ -42,7 +44,9 @@ const ON_CALCULATE = 15, SPACE = 32;
 const docs = new Map();
 const countOf = (m, d) => d.order?.length ?? m.FPDF_GetPageCount(d.doc);
 const inFile = (d, index) => (d.order ? d.order[index] ?? -1 : index);
-const inWindow = (d, place) => (d.order ? d.order.indexOf(place) : place); // -1 if it was deleted
+const inWindow = (d, place) => (d.order ? d.order.findIndex((i) => i === place || d.straight?.get(i) === place) : place); // -1 if it was deleted
+// A page that was straightened is a new one at the end of the file, and d.straight has the place
+// of the page it was made from. So that can come back, until the file is saved without it.
 // The same for where something leads. A file can use one page several times, and PDFium only
 // gives the first place.
 const leadsTo = (d, place) => {
@@ -110,7 +114,7 @@ function openFile(m, buffer, typed = null) {
   const form = m.PDFiumExt_InitFormFillEnvironment(doc, formInfo);
   if (form) m.FPDF_SetFormFieldHighlightAlpha(form, 0);
 
-  return { ptr, size: buffer.byteLength, password, doc, form, formInfo, text: [], edited: false };
+  return { ptr, size: buffer.byteLength, password, doc, form, formInfo, count: m.FPDF_GetPageCount(doc), text: [], edited: false };
 }
 
 function readRaw(m, get) {
@@ -408,12 +412,16 @@ function filledFile(m, d) {
     return join(chunks);
   };
   const all = Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => m.EPDFDoc_GetPageObjectNumberByIndex(d.doc, i));
-  const pages = d.order ? d.order.map((i) => all[i]) : all;
+  // A straightened page takes over the object of the page it was made from, as bookmarks and
+  // links lead to that.
+  const pages = d.order ? d.order.map((i) => all[d.straight?.get(i) ?? i]) : all, swaps = new Map();
+  for (const i of d.order ?? []) if (d.straight?.has(i)) swaps.set(all[d.straight.get(i)], { from: all[i], ...d.placers.get(i) });
+  const keepLabels = pages.length === d.count && pages.every((n, i) => n === all[i]);
   // What was added and deleted again is still in the document, though nothing shows it, and so
   // are deleted pages. It's gone once PDFium has opened the new file and written that.
   const writeTidy = (how) => {
     let bytes = write(d.doc, how);
-    if (d.order) bytes = join([bytes, arrangePages(bytes, all, pages, () => write(d.doc, PLAIN))]);
+    if (d.order) bytes = join([bytes, arrangePages(bytes, all, pages, () => write(d.doc, PLAIN), { swaps, keepLabels })]);
     else if (!d.leftovers) return bytes;
     let again = null, isRight = true;
     try {
@@ -733,6 +741,18 @@ function drawGray(m, d, page, W, H) {
   } finally { m.FPDFBitmap_Destroy(bitmap); }
 }
 
+// The page as an RGBA image, without what was added to it.
+function drawColor(m, page, W, H) {
+  const bitmap = m.FPDFBitmap_CreateEx(W, H, FORMAT_BGRA, 0, 0);
+  if (!bitmap) throw new Error('Not enough memory to straighten this page.');
+  try {
+    m.FPDFBitmap_FillRect(bitmap, 0, 0, W, H, 0xffffffff);
+    m.FPDF_RenderPageBitmap(bitmap, page, 0, 0, W, H, 0, 0x10); // RGBA byte order
+    const start = m.FPDFBitmap_GetBuffer(bitmap) >>> 0;
+    return m.pdfium.HEAPU8.slice(start, start + W * H * 4);
+  } finally { m.FPDFBitmap_Destroy(bitmap); }
+}
+
 // Makes a page's text invisible in this loaded copy only, and finds its images.
 function hideText(m, page, W, H) {
   const heap = m.pdfium.wasmExports, mem = heap.malloc(24);
@@ -813,6 +833,109 @@ function turnPage(m, d, place, turn) {
     m.FPDFPage_SetRotation(page, turn);
   }
   m.FPDF_ClosePage(page);
+}
+
+// Puts a JPEG in a new picture, as it is.
+function loadJpeg(m, d, jpeg) {
+  const heap = m.pdfium.wasmExports, ptr = heap.malloc(jpeg.length) >>> 0;
+  if (!ptr) throw new Error('Not enough memory to straighten this page.');
+  m.pdfium.HEAPU8.set(jpeg, ptr);
+  const picture = m.FPDFPageObj_NewImageObj(d.doc), isLoaded = m.EPDFImageObj_SetJpeg(0, 0, picture, ptr, jpeg.length);
+  heap.free(ptr);
+  if (!isLoaded) { m.FPDFPageObj_Destroy(picture); throw new Error('This page could not be straightened.'); }
+  return picture;
+}
+
+// What is on a scanned page: how many pixels its picture has for each point, and whether it has
+// text, which is invisible and lies over the picture. Returns null for other pages.
+function readScan(m, page) {
+  const mem = m.pdfium.wasmExports.malloc(24), f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  const W = m.FPDF_GetPageWidthF(page), H = m.FPDF_GetPageHeightF(page);
+  let covered = 0, density = 0, hasText = false, isScan = true, drawn = 0;
+  const visit = (obj, unit, deep) => {
+    const type = m.FPDFPageObj_GetType(obj);
+    if (type === OBJ_TEXT) {
+      if (m.FPDFTextObj_GetTextRenderMode(obj) === TEXT_INVISIBLE) hasText = true; else isScan = false;
+    } else if (type === OBJ_PATH || type === OBJ_SHADING) drawn++;
+    else if (type === OBJ_FORM && deep < 8) {
+      const inner = m.FPDFPageObj_GetMatrix(obj, mem) ? unit * Math.sqrt(Math.abs(f(0) * f(3) - f(1) * f(2))) : unit;
+      for (let i = 0, n = m.FPDFFormObj_CountObjects(obj); i < n; i++) visit(m.FPDFFormObj_GetObject(obj, i), inner, deep + 1);
+    } else if (type === OBJ_IMAGE && m.FPDFPageObj_GetMatrix(obj, mem)) {
+      const area = Math.abs(f(0) * f(3) - f(1) * f(2)) * unit * unit; // in points
+      if (!area || !m.FPDFImageObj_GetImagePixelSize(obj, mem, mem + 4)) return;
+      covered += area;
+      density = Math.max(density, Math.sqrt((m.pdfium.getValue(mem, 'i32') * m.pdfium.getValue(mem + 4, 'i32')) / area));
+    }
+  };
+  for (let i = 0, n = m.FPDFPage_CountObjects(page); i < n; i++) visit(m.FPDFPage_GetObject(page, i), 1, 0);
+  m.pdfium.wasmExports.free(mem);
+  return isScan && drawn <= MOST_DRAWN && covered >= W * H * 0.5 ? { density, hasText } : null;
+}
+
+// Draws a scanned page straight. `found` is from findWarp, for the page drawn in lw x lh pixels.
+// Returns the RGBA image, its width and height, and the size in points.
+function drawStraight(m, page, { density }, found, lw, lh) {
+  const pw = m.FPDF_GetPageWidthF(page), ph = m.FPDF_GetPageHeightF(page), most = Math.sqrt(MAX_SCAN_PIXELS / (pw * ph));
+  // The old page is drawn larger than its picture, so that doing this twice, once by PDFium and
+  // once here, doesn't make it less sharp.
+  const fine = Math.min(density * 2, most), W = Math.max(1, Math.round(pw * fine)), H = Math.max(1, Math.round(ph * fine));
+  const width = (found.width * pw) / lw, height = (found.height * ph) / lh;
+  const [w, h] = [width, height].map((v) => Math.max(1, Math.round(v * Math.min(density, most))));
+  const toOld = multiply(scale(W / lw, H / lh), multiply(found.toOld, scale(found.width / w, found.height / h)));
+  return { pixels: warp(drawColor(m, page, W, H), W, H, toOld, w, h), w, h, width, height };
+}
+
+// Returns what turns places on a page, in its own units, into places on the straight one.
+function straightPlacer(m, page, found, lw, lh, height) {
+  const FINE = 100, mem = m.pdfium.wasmExports.malloc(8);
+  const seen = (x, y) => {
+    m.FPDF_PageToDevice(page, 0, 0, lw * FINE, lh * FINE, 0, x, y, mem, mem + 4);
+    return [m.pdfium.getValue(mem, 'i32') / FINE, m.pdfium.getValue(mem + 4, 'i32') / FINE];
+  };
+  const [ox, oy] = seen(0, 0), [ax, ay] = seen(1000, 0), [bx, by] = seen(0, 1000), unit = height / found.height;
+  const across = m.FPDF_GetPageWidthF(page) / lw;
+  m.pdfium.wasmExports.free(mem);
+  return (x, y) => {
+    const [X, Y] = move(found.toNew, ox + ((ax - ox) * x + (bx - ox) * y) / 1000, oy + ((ay - oy) * x + (by - oy) * y) / 1000);
+    return [X * across, height - Y * unit];
+  };
+}
+
+// The invisible text of a scan, so that it can still be found and copied. `place` turns places on
+// the old page, in its own units, into places on the new one. Perspective can't be had in text, but
+// for a word or a line on its own it's as good as a turn and a stretch. Returns the new page.
+function bringText(m, d, from, place) {
+  const heap = m.pdfium.wasmExports, index = m.FPDF_GetPageCount(d.doc);
+  if (!copyPages(m, d.doc, d.doc, [from])) return 0;
+  const copy = m.FPDF_LoadPage(d.doc, index), mem = heap.malloc(16), f = (i) => m.pdfium.getValue(mem + i * 4, 'float');
+  const own = [], loose = []; // text on the page itself, and what was in groups
+  // Takes text out of a group, such as the one some programs put all of it in.
+  const empty = (group, deep) => {
+    const matrix = m.FPDFPageObj_GetMatrix(group, mem) ? [0, 1, 2, 3, 4, 5].map(f) : [1, 0, 0, 1, 0, 0], found = [];
+    for (let i = m.FPDFFormObj_CountObjects(group) - 1; i >= 0; i--) {
+      const obj = m.FPDFFormObj_GetObject(group, i), type = m.FPDFPageObj_GetType(obj);
+      if (type === OBJ_FORM && deep < 8) found.push(...empty(obj, deep + 1));
+      else if (type === OBJ_TEXT && m.FPDFFormObj_RemoveObject(group, obj)) found.push(obj);
+    }
+    for (const obj of found) m.FPDFPageObj_Transform(obj, ...matrix);
+    return found;
+  };
+  for (let i = m.FPDFPage_CountObjects(copy) - 1; i >= 0; i--) {
+    const obj = m.FPDFPage_GetObject(copy, i), type = m.FPDFPageObj_GetType(obj);
+    if (type === OBJ_TEXT) { own.push(obj); continue; }
+    if (type === OBJ_FORM) loose.push(...empty(obj, 0));
+    m.FPDFPage_RemoveObject(copy, obj);
+    m.FPDFPageObj_Destroy(obj);
+  }
+  for (const obj of loose.reverse()) m.FPDFPage_InsertObject(copy, obj);
+  for (const obj of [...own, ...loose]) {
+    if (!m.FPDFPageObj_GetBounds(obj, mem, mem + 4, mem + 8, mem + 12)) continue;
+    const x = (f(0) + f(2)) / 2, y = (f(1) + f(3)) / 2, [X, Y] = place(x, y);
+    const [[a, b], [c, e]] = [place(x + 1, y), place(x, y + 1)].map(([p, q]) => [p - X, q - Y]);
+    m.FPDFPageObj_Transform(obj, a, b, c, e, X - a * x - c * y, Y - b * x - e * y);
+  }
+  heap.free(mem);
+  return copy;
 }
 
 const handlers = {
@@ -978,13 +1101,65 @@ const handlers = {
     d.objects ??= handlers.pageObjects(m, { id }).result;
     d.turns ??= turns.map((_, i) => ({ from: m.EPDF_GetPageRotationByIndex(d.doc, i), by: 0 }));
     d.turns.forEach((t, i) => {
-      if (t.by === turns[i]) return;
+      if (t.by === (turns[i] ?? t.by)) return;
       t.by = turns[i];
       turnPage(m, d, i, (t.from + t.by) % 4);
     });
-    d.order = order.length === turns.length && order.every((v, i) => v === i) ? null : order;
+    d.order = order.length === m.FPDF_GetPageCount(d.doc) && order.every((v, i) => v === i) ? null : order;
     d.edited = true;
     return { result: null };
+  },
+
+  // Makes a straightened copy of a scanned page, which the window can put in its place. Returns
+  // { place, size }: its place in the file, and its size in points while it isn't turned further
+  // than it was opened. Or { why }, if it stays as it is: 'straight', or a reason it can't be done.
+  async straighten(m, { id, index }) {
+    const d = docs.get(id);
+    if (!d) return { result: null };
+    const page = m.FPDF_LoadPage(d.doc, index);
+    if (!page) return { result: { why: 'damaged' } };
+    // The window can turn it while the picture is made.
+    const by = d.turns?.[index].by ?? 0;
+    let drawn, place, hasText;
+    try {
+      const scan = readScan(m, page), objects = handlers.pageObjects(m, { id }).result;
+      if (!scan) return { result: { why: 'digital' } };
+      if (m.EPDFPage_GetAnnotCountRaw(d.doc, index) > 0) return { result: { why: 'added' } };
+      const done = [...d.straight ?? []].find(([, old]) => old === index)?.[0];
+      if (done !== undefined) return { result: { place: done, size: d.sizes.get(done) } };
+      if (objects.filter((n) => n === objects[index]).length > 1) return { result: { why: 'shared' } };
+      const w = m.FPDF_GetPageWidthF(page), h = m.FPDF_GetPageHeightF(page), small = LOOK_SIZE / Math.max(w, h);
+      const lw = Math.round(w * small), lh = Math.round(h * small), found = Math.min(lw, lh) > 100 ? findWarp(drawGray(m, d, page, lw, lh), lw, lh) : null;
+      if (!found || found.isStraight) return { result: { why: found ? 'straight' : 'unclear' } };
+      ({ hasText } = scan);
+      drawn = drawStraight(m, page, scan, found, lw, lh);
+      place = straightPlacer(m, page, found, lw, lh, drawn.height);
+    } finally { m.FPDF_ClosePage(page); }
+    const { pixels, w, h, width, height } = drawn, canvas = new OffscreenCanvas(w, h);
+    canvas.getContext('2d').putImageData(new ImageData(pixels, w, h), 0, 0);
+    const jpeg = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: SCAN_QUALITY })).arrayBuffer());
+    if (docs.get(id) !== d) return { result: null }; // closed meanwhile
+
+    d.turns ??= Array.from({ length: m.FPDF_GetPageCount(d.doc) }, (_, i) => ({ from: m.EPDF_GetPageRotationByIndex(d.doc, i), by: 0 }));
+    const picture = loadJpeg(m, d, jpeg), at = m.FPDF_GetPageCount(d.doc);
+    const straight = (hasText && bringText(m, d, index, place)) || m.FPDFPage_New(d.doc, at, width, height);
+    m.FPDFPage_SetRotation(straight, 0);
+    m.FPDFPage_SetMediaBox(straight, 0, 0, width, height);
+    m.FPDFPage_SetCropBox(straight, 0, 0, width, height);
+    m.FPDFPageObj_Transform(picture, width, 0, 0, height, 0, 0);
+    m.FPDFPage_InsertObject(straight, picture);
+    const isMade = m.FPDFPage_GenerateContent(straight);
+    m.FPDF_ClosePage(straight);
+    // It was made the way up that the old page is now.
+    const size = by % 2 ? [height, width] : [width, height];
+    d.turns[at] = { from: (4 - by) % 4, by };
+    d.objects = null;
+    d.order ??= Array.from({ length: at }, (_, i) => i); // it isn't one of the pages yet
+    if (!isMade) throw new Error('This page could not be straightened.');
+    (d.straight ??= new Map()).set(at, index);
+    (d.sizes ??= new Map()).set(at, size);
+    (d.placers ??= new Map()).set(at, { place, height });
+    return { result: { place: at, size } };
   },
 
   // The links on a page that lead to another page, as { boxes, page, y }, or to a website, as

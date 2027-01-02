@@ -2,20 +2,31 @@
 // another order. Changes show at once and can be undone, but the file only changes when saved.
 //
 // doc.pages lists what the file has now, as { n, turn }: the page's place in the file as it was
-// opened, and how many quarters it's turned since. doc.pageUndo and doc.pageRedo are older and
-// undone lists.
+// opened, and how many quarters it's turned since. If it was straightened, `straight` has the place
+// and size of the page to show for it, as the engine gives them. doc.pageUndo and doc.pageRedo
+// are older and undone lists.
+
+import { listPages } from './page-list.js';
 
 const SMALL = 150, HOLD = 350; // CSS pixels, at most as in style.css, and ms before a finger moves a page
+// Why a page or several can't be straightened, for the engine's reasons.
+const REASONS = {
+  unclear: ['has nothing on it that clearly shows how it lies', 'have nothing on them that clearly shows how they lie'],
+  digital: ["isn't a scan", "aren't scans"],
+  added: ['has things on it, such as text or links. Straighten a page before you add to it', 'have things on them, such as text or links. Straighten pages before you add to them'],
+  shared: ['is used several times by the file', 'are used several times by the file'],
+  damaged: ['is damaged', 'are damaged'],
+};
 const counted = (n) => (n === 1 ? '1 page' : `${n.toLocaleString()} pages`);
 
 // host has what main.js does: { $, engine, current, isTouch, watchBack, visiblePage,
-// setPages, onOpen, onOpened, onClose }.
+// setPages, notice, onOpen, onOpened, onClose }.
 export function makeOrganizer(host) {
   const { $, engine, current, isTouch } = host, grid = $('pages-grid');
   let doc = null; // while it's open
   let cells = new Map(); // by n
   let chosen = new Set(), anchor = null, focused = null; // each is an n
-  let drag = null, drawing = false;
+  let drag = null, drawing = false, job = null; // job is while it straightens pages: { done, all }
 
   const placeOf = (n) => doc.pages.findIndex((p) => p.n === n);
   const inOrder = () => doc.pages.filter((p) => chosen.has(p.n));
@@ -52,6 +63,7 @@ export function makeOrganizer(host) {
   function close() {
     if (!doc) return;
     endDrag();
+    job = null;
     const was = doc, page = placeOf(focused);
     doc = null;
     for (const cell of cells.values()) release(cell);
@@ -98,13 +110,17 @@ export function makeOrganizer(host) {
     }
     const some = chosen.size, isAll = some === doc.count, at = inOrder().map(({ n }) => placeOf(n));
     const isBlock = some > 0 && at.at(-1) - at[0] === some - 1;
-    $('pages-left').disabled = $('pages-right').disabled = !some || !doc.twins;
-    $('pages-delete').disabled = !some || isAll;
+    const isStraight = some > 0 && inOrder().every((p) => p.straight);
+    $('pages-left').disabled = $('pages-right').disabled = !some || !doc.twins || !!job;
+    $('pages-straighten').disabled = !some || !!job;
+    $('pages-straighten').ariaPressed = String(isStraight);
+    $('pages-straighten').title = isStraight ? 'Show as scanned again' : 'Straighten scanned pages';
+    $('pages-delete').disabled = !some || isAll || !!job;
     $('pages-delete').title = some && isAll ? 'A file needs at least one page' : 'Delete (Del)';
-    $('pages-back').disabled = !some || (isBlock && at[0] === 0);
-    $('pages-on').disabled = !some || (isBlock && at.at(-1) === doc.count - 1);
-    $('pages-undo').disabled = !doc.pageUndo?.length;
-    $('pages-hint').textContent = some > 1 || !isTouch && some ? `${some.toLocaleString()} of ${counted(doc.count)}` : isTouch ? 'Hold a page to drag it' : `${counted(doc.count)}. Drag to move.`;
+    $('pages-back').disabled = !!job || !some || (isBlock && at[0] === 0);
+    $('pages-on').disabled = !!job || !some || (isBlock && at.at(-1) === doc.count - 1);
+    $('pages-undo').disabled = !doc.pageUndo?.length || !!job;
+    $('pages-hint').textContent = job ? `Straightening ${job.done + 1} of ${counted(job.all)}…` : some > 1 || !isTouch && some ? `${some.toLocaleString()} of ${counted(doc.count)}` : isTouch ? 'Hold a page to drag it' : `${counted(doc.count)}. Drag to move.`;
   }
 
   // Only what is in sight, or nearly, has a picture, to save memory.
@@ -123,26 +139,28 @@ export function makeOrganizer(host) {
     cell.key = '';
   }
 
+  const keyOf = ({ turn, straight }) => (straight ? `${turn}:${straight.place}` : `${turn}`); // what a picture shows
+
   async function draw() {
     if (drawing) return;
     drawing = true;
     try {
       for (;;) {
-        const d = doc, i = d ? d.pages.findIndex(({ n, turn }) => { const cell = cells.get(n); return cell?.isNear && cell.key !== `${turn}` && !cell.failed; }) : -1;
+        const d = doc, i = d ? d.pages.findIndex((p) => { const cell = cells.get(p.n); return cell?.isNear && cell.key !== keyOf(p) && !cell.failed; }) : -1;
         if (i < 0) break;
-        const { n, turn } = d.pages[i], cell = cells.get(n), w = d.sizes[i * 2], h = d.sizes[i * 2 + 1];
+        const shown = d.pages[i], { n } = shown, cell = cells.get(n), w = d.sizes[i * 2], h = d.sizes[i * 2 + 1];
         const scale = (SMALL * Math.min(2, devicePixelRatio)) / Math.max(w, h);
         let bitmap;
         try {
-          bitmap = await engine('render', { id: d.id, place: n, width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
+          bitmap = await engine('render', { id: d.id, place: shown.straight?.place ?? n, width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) });
         } catch { cell.failed = true; continue; } // it stays white
         if (!bitmap) break; // closed
         const now = doc === d && cells.get(n) === cell && cell.isNear && d.pages.find((p) => p.n === n);
-        if (!now || now.turn !== turn) { bitmap.close(); continue; }
+        if (!now || keyOf(now) !== keyOf(shown)) { bitmap.close(); continue; }
         if (!cell.canvas) cell.sheet.append(cell.canvas = document.createElement('canvas'));
         Object.assign(cell.canvas, { width: bitmap.width, height: bitmap.height });
         cell.canvas.getContext('bitmaprenderer').transferFromImageBitmap(bitmap);
-        cell.key = `${turn}`;
+        cell.key = keyOf(shown);
       }
     } finally { drawing = false; }
   }
@@ -182,11 +200,52 @@ export function makeOrganizer(host) {
   function turn(by) {
     const turned = new Set(chosen);
     for (const list of doc.twins) if (list.some((n) => chosen.has(n))) for (const n of list) turned.add(n);
-    if (chosen.size) change(doc.pages.map((p) => (turned.has(p.n) ? { n: p.n, turn: (p.turn + by + 4) % 4 } : p)));
+    if (chosen.size) change(doc.pages.map((p) => (turned.has(p.n) ? { ...p, turn: (p.turn + by + 4) % 4 } : p)));
+  }
+
+  // Straightens the chosen pages, or puts them back as they were scanned if all of them are
+  // straightened. It takes a moment, and is one step for Undo.
+  async function straighten() {
+    if (!chosen.size || job) return;
+    const list = inOrder().filter((p) => !p.straight), d = doc;
+    if (!list.length) { change(doc.pages.map((p) => (chosen.has(p.n) ? { n: p.n, turn: p.turn } : p))); return; }
+    const mine = job = { done: 0, all: list.length }, made = new Map(), stayed = new Map(); // by n, and lists of n by reason
+    let error = '';
+    for (const { n } of list) {
+      showChosen();
+      let result;
+      try { result = await engine('straighten', { id: d.id, place: n }); } catch (e) { error = e.message; }
+      if (job !== mine) return; // closed, or stopped
+      if (error) break;
+      if (result?.place !== undefined) made.set(n, result);
+      else if (result) stayed.set(result.why, [...stayed.get(result.why) ?? [], n]);
+      job.done++;
+    }
+    job = null;
+    if (made.size) change(doc.pages.map((p) => (made.has(p.n) ? { ...p, straight: made.get(p.n) } : p))); else showChosen();
+    const said = [], straight = stayed.get('straight')?.length;
+    for (const [why, pages] of stayed) {
+      if (!REASONS[why]) continue;
+      const [one, more] = REASONS[why], where = listPages(pages.map((n) => placeOf(n) + 1)); // in order, as the list was
+      said.push(pages.length === 1 ? `Page ${where} ${one}.` : `Pages ${where} ${more}.`);
+    }
+    if (error) said.push(error);
+    if (straight && !made.size && !said.length) said.push(list.length === 1 ? 'This page is straight already.' : 'These pages are straight already.');
+    // On a phone, choosing them all takes a while.
+    const others = doc.pages.filter((p) => !p.straight && !list.includes(p)).length;
+    const action = made.size === 1 && list.length === 1 && others ? { label: 'Straighten all pages', run: () => { if (doc === d && !job) { $('notice').hidden = true; chooseAll(); straighten(); } } } : undefined;
+    if (action) said.unshift(`Page ${placeOf(list[0].n) + 1} is straightened.`);
+    if (said.length) host.notice(said.join(' '), action);
+  }
+
+  // Stops straightening, and leaves the pages as they were.
+  function stop() {
+    job = null;
+    showChosen();
   }
 
   function remove() {
-    if (!chosen.size || chosen.size === doc.count) return;
+    if (job || !chosen.size || chosen.size === doc.count) return;
     const at = placeOf(inOrder()[0].n), left = doc.pages.filter((p) => !chosen.has(p.n));
     for (const n of chosen) { release(cells.get(n)); watcher.unobserve(cells.get(n)); cells.delete(n); }
     chosen = new Set();
@@ -197,6 +256,7 @@ export function makeOrganizer(host) {
 
   // Puts the chosen pages together, with `before` of the others before them.
   function moveTo(before) {
+    if (job) return;
     const others = doc.pages.filter((p) => !chosen.has(p.n)), at = Math.max(0, Math.min(before, others.length));
     const pages = [...others.slice(0, at), ...inOrder(), ...others.slice(at)];
     if (pages.every((p, i) => p === doc.pages[i])) return;
@@ -213,15 +273,16 @@ export function makeOrganizer(host) {
   }
 
   function undo(back) {
+    if (job) return;
     const [from, to] = back ? ['pageUndo', 'pageRedo'] : ['pageRedo', 'pageUndo'], pages = doc[from]?.pop();
     if (!pages) return;
     endDrag();
-    const before = doc.pages, was = new Map(before.map((p) => [p.n, p.turn]));
+    const before = doc.pages, was = new Map(before.map((p) => [p.n, keyOf(p)]));
     (doc[to] ??= []).push(before);
     host.setPages(doc, pages);
     for (const [n, cell] of cells) if (!pages.some((p) => p.n === n)) { release(cell); watcher.unobserve(cell); cells.delete(n); }
     // What came back, or changed most plainly, is what to look at.
-    const news = pages.filter((p) => !was.has(p.n)), turned = pages.filter((p) => was.has(p.n) && was.get(p.n) !== p.turn);
+    const news = pages.filter((p) => !was.has(p.n)), turned = pages.filter((p) => was.has(p.n) && was.get(p.n) !== keyOf(p));
     const look = news.length ? news : turned;
     chosen = new Set(look.length ? look.map((p) => p.n) : [...chosen].filter((n) => pages.some((p) => p.n === n)));
     focused = anchor = (look[0] ?? pages.find((p) => p.n === focused) ?? pages[0]).n;
@@ -316,7 +377,7 @@ export function makeOrganizer(host) {
   function onKey(e) {
     if (!doc) return false;
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key, at = document.activeElement;
-    if (key === 'Escape') { if (drag) endDrag(); else close(); return true; }
+    if (key === 'Escape') { if (drag) endDrag(); else if (job) stop(); else close(); return true; }
     if (drag?.isOn) return true;
     if (e.ctrlKey && !e.altKey) {
       if (key === 'z') undo(!e.shiftKey); else if (key === 'y') undo(false); else if (key === 'a') chooseAll();
@@ -344,6 +405,7 @@ export function makeOrganizer(host) {
   $('pages-view').addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false }); // the browser would zoom
   $('pages-left').onclick = () => turn(-1);
   $('pages-right').onclick = () => turn(1);
+  $('pages-straighten').onclick = straighten;
   $('pages-delete').onclick = remove;
   $('pages-back').onclick = () => step(-1);
   $('pages-on').onclick = () => step(1);
